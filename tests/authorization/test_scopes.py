@@ -5,7 +5,9 @@ from oidcauthlib.authorization.scopes import (
     has_admin_scopes,
     has_blank_scope,
     has_patient_scope,
+    has_reader_scopes,
     normalize_scope,
+    scope_covers,
 )
 
 
@@ -104,3 +106,73 @@ def test_a_one_shot_iterator_requirement_is_read_once_and_never_admits_everyone(
 
     assert first is True
     assert second is False
+
+
+@pytest.mark.parametrize(
+    ("held", "required", "expected"),
+    [
+        ("user/chat.read", "user/chat.read", True),
+        ("user/*.*", "user/chat.read", True),
+        ("user/*.read", "user/chat.read", True),
+        ("user/chat.*", "user/chat.read", True),
+        ("user/*.write", "user/chat.read", False),
+        ("user/other.read", "user/chat.read", False),
+        ("user/other.*", "user/chat.read", False),
+        ("user/chat.write", "user/chat.read", False),
+        ("admin/*.*", "user/chat.read", False),
+        ("*/*.*", "user/chat.read", False),
+        ("*/chat.read", "user/chat.read", False),
+        ("patient/*.*", "user/chat.read", False),
+        ("access/*.*", "user/chat.read", False),
+        ("User/*.*", "user/chat.read", False),
+        (" user/*.*", "user/chat.read", False),
+        ("user/*.* ", "user/chat.read", False),
+        ("USER/CHAT.READ", "user/chat.read", False),
+        ("user/chat.read", "user/*.*", False),
+        ("user/*.read", "user/*.*", False),
+        ("user/*.*", "user/*.*", True),
+        ("user/*.*/x", "user/chat.read", False),
+        ("user/*", "user/chat.read", False),
+        ("user", "user/chat.read", False),
+        ("user/.read", "user/chat.read", False),
+        ("user/chat.", "user/chat.read", False),
+        ("/chat.read", "user/chat.read", False),
+        ("", "user/chat.read", False),
+        ("example/reader", "example/reader", True),
+        ("example/*", "example/reader", False),
+    ],
+)
+def test_scope_covers(held: str, required: str, expected: bool) -> None:
+    assert scope_covers(held=held, required=required) is expected
+
+
+@pytest.mark.parametrize(
+    ("scopes", "required", "expected"),
+    [
+        (["user/*.*"], ["user/chat.read"], True),
+        (["user/*.read", "access/x.*"], ["user/chat.read"], True),
+        (["user/*.*"], ["user/chat.read", "user/other.read"], True),
+        (["user/chat.*"], ["user/chat.read", "user/other.read"], False),
+        (["user/chat.read", "user/other.read"], ["user/chat.read", "user/other.read"], True),
+        (["user/*.write"], ["user/chat.read"], False),
+        ([], ["user/chat.read"], False),
+        (["user/*.*"], [], False),
+        (["user/*.*"], [""], False),
+        (["user/*.*"], ["   "], False),
+        ([], [], False),
+    ],
+)
+def test_has_reader_scopes(scopes: list[str], required: list[str], expected: bool) -> None:
+    assert has_reader_scopes(scopes=scopes, required_scopes=required) is expected
+
+
+def test_has_reader_scopes_ignores_non_string_held_entries() -> None:
+    held: list[object] = [None, 3, "user/*.*"]
+
+    assert has_reader_scopes(scopes=held, required_scopes=["user/chat.read"])  # type: ignore[arg-type]
+
+
+def test_administrator_scopes_stay_an_exact_match() -> None:
+    # Only the reader check understands wildcards: a held wildcard never satisfies an administrator scope.
+    assert not has_admin_scopes(scopes=["admin/*.*"], required_scopes=["admin/chat.read"])
+    assert not has_admin_scopes(scopes=["user/*.*"], required_scopes=["user/chat.read"])

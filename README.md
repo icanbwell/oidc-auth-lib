@@ -91,6 +91,13 @@ access = resolve_admin_access(
   `access/*.*` selects every client only when `allow_all_tenants=True`, including a client whose own slug is
   ambiguous. An ambiguous slug is logged by slug only, through the standard `logging` module (the package
   configures no logger of its own).
+- **Reader scope wildcards (BAI-2105):** a held scope covers a required reader scope when the context
+  (before `/`) is equal and the resource and the action (split at the last `.`) each equal the required one or
+  are `*`. So a held `user/*.*`, `user/*.read` or `user/chat.*` satisfies a required `user/chat.read`.
+  `*` is never a context (`admin/*.*` does not cover a `user/` scope), nothing is trimmed or case-folded
+  (`User/*.*` covers nothing), and a scope not shaped `context/resource.action` is compared exactly.
+  Administrator scopes stay an exact match. The `patient/` deny still applies first. `scope_covers` and
+  `has_reader_scopes` live in `oidcauthlib.authorization.scopes`.
 - **Blank scopes:** an admin or reader scope list that is empty, or has a blank entry, admits nobody, and
   `validate_reader_configuration` refuses a blank or padded entry in either list.
 - **Auditing:** the all-tenants grant logs one info line with the client count, never a slug or key. The package

@@ -41,6 +41,12 @@ Option 2. `resolve_admin_access` takes scopes, the all-of administrator and read
 - The `access/` prefix and `.*` suffix match exactly and case-sensitively, as the FHIR server's `access/` check does,
   so this package never grants more than the server would. Only the `patient/` deny is case-insensitive, because it
   can only deny. A slug matches a client name with ASCII letters lowercased and no other folding.
+- Reader scopes are matched with a covering rule, not an exact subset (amendment, BAI-2105, decided by Imran
+  Qureshi): a held scope covers a required one when the context is equal and the resource and the action each
+  equal the required one or are `*`, so `user/*.*` and `user/*.read` satisfy `user/chat.read`, as in the FHIR scope
+  model. `*` is never accepted as a context, there is still no trimming or case folding, and administrator
+  scopes stay an exact match. The cost: anyone holding a broad `user/` wildcard plus an `access/<slug>.*` scope is a
+  reader of that tenant, so the reader group is as wide as the wildcard's holders. `patient/` still denies first.
 - Two client names that lowercase alike make their slug ambiguous: the slug selects nothing. The wildcard still
   covers those clients, because it means every client in the mapping.
 - Two parsers read the client-key mapping. The lenient one keeps the behavior existing services rely on; the

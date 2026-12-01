@@ -343,3 +343,49 @@ def test_no_all_tenants_log_when_the_wildcard_grant_is_not_used(
         _resolve(scopes=scopes, allow_all_tenants=allow_all_tenants)
 
     assert caplog.records == []
+
+
+CHAT_READ = ["user/chat.read"]
+
+
+@pytest.mark.parametrize(
+    ("scopes", "tier", "keys", "reason"),
+    [
+        (["user/chat.read", "access/syntheticone.*"], AdminTier.READER, frozenset({"synthetic-key-1"}), None),
+        (["user/*.*", "access/syntheticone.*"], AdminTier.READER, frozenset({"synthetic-key-1"}), None),
+        (["user/*.read", "access/syntheticone.*"], AdminTier.READER, frozenset({"synthetic-key-1"}), None),
+        (["user/chat.*", "access/syntheticone.*"], AdminTier.READER, frozenset({"synthetic-key-1"}), None),
+        (["user/*.*"], None, frozenset(), DenialReason.NO_ACCESS_SCOPE),
+        (["user/*.write", "access/syntheticone.*"], None, frozenset(), DenialReason.NOT_A_READER),
+        (["user/other.read", "access/syntheticone.*"], None, frozenset(), DenialReason.NOT_A_READER),
+        (["User/*.*", "access/syntheticone.*"], None, frozenset(), DenialReason.NOT_A_READER),
+        ([" user/*.*", "access/syntheticone.*"], None, frozenset(), DenialReason.NOT_A_READER),
+        (["*/*.*", "access/syntheticone.*"], None, frozenset(), DenialReason.NOT_A_READER),
+        (["access/*.*", "access/syntheticone.*"], None, frozenset(), DenialReason.NOT_A_READER),
+        (["patient/*.*", "user/*.*", "access/syntheticone.*"], None, frozenset(), DenialReason.PATIENT_SCOPE),
+        (["patient/x", "user/chat.read", "access/syntheticone.*"], None, frozenset(), DenialReason.PATIENT_SCOPE),
+        (["example/admin", "user/*.*", "access/syntheticone.*"], AdminTier.ADMIN, None, None),
+    ],
+)
+def test_a_held_wildcard_satisfies_the_reader_scope(
+    scopes: list[str], tier: AdminTier | None, keys: frozenset[str] | None, reason: DenialReason | None
+) -> None:
+    access = _resolve(scopes=scopes, reader_scopes=CHAT_READ)
+
+    assert access.tier is tier
+    assert access.allowed_client_keys == keys
+    assert access.denial_reason == reason
+
+
+def test_a_held_wildcard_does_not_select_every_client_without_the_all_tenants_flag() -> None:
+    access = _resolve(scopes=["user/*.*", "access/*.*"], reader_scopes=CHAT_READ)
+
+    assert access.tier is None
+    assert access.denial_reason == DenialReason.UNMAPPED_ACCESS_SCOPE
+
+
+def test_a_held_wildcard_with_the_all_tenants_flag_selects_every_client() -> None:
+    access = _resolve(scopes=["user/*.*", "access/*.*"], reader_scopes=CHAT_READ, allow_all_tenants=True)
+
+    assert access.tier is AdminTier.READER
+    assert access.allowed_client_keys == CLIENTS.all_keys

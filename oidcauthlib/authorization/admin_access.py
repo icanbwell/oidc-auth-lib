@@ -12,8 +12,9 @@ Order of the rules:
    client in the resolver (a set, so a record outside it stays administrator-only);
 4. anything else is denied, with the reason that names the missing piece.
 
-Scope matching is exact on the required scopes, and ``access/*.*`` alone never
-grants the reader tier.
+Administrator scopes are matched exactly. A reader scope is matched with
+``scope_covers``: a held ``user/*.*`` or ``user/*.read`` satisfies a required
+``user/chat.read``. ``access/*.*`` alone never grants the reader tier.
 """
 
 import logging
@@ -26,7 +27,7 @@ from oidcauthlib.authorization.client_slugs import (
     ClientSlugResolver,
     slug_from_access_scope,
 )
-from oidcauthlib.authorization.scopes import has_admin_scopes, has_blank_scope, has_patient_scope
+from oidcauthlib.authorization.scopes import has_admin_scopes, has_patient_scope, has_reader_scopes
 
 
 logger = logging.getLogger(__name__)
@@ -130,7 +131,8 @@ def resolve_admin_access(
     Args:
         scopes: the merged token and userinfo scopes of the caller.
         admin_scopes: every one of these must be held for the administrator tier.
-        reader_scopes: every one of these must be held for the reader tier.
+        reader_scopes: every one of these must be held, or covered by a held wildcard such as
+            ``user/*.*`` (see ``scope_covers``), for the reader tier.
         clients: resolves ``access/<slug>.*`` scopes to client keys.
         allow_all_tenants: whether ``access/*.*`` selects every client.
     """
@@ -143,13 +145,9 @@ def resolve_admin_access(
         return AdminAccess.denied(reason=DenialReason.PATIENT_SCOPE)
     if has_admin_scopes(scopes=held, required_scopes=admin_scopes):
         return AdminAccess.admin()
-    # An empty requirement would admit everyone (``issubset`` of the empty set).
-    required_reader_scopes = tuple(reader_scopes)  # a generator would be used up by the first pass
-    if (
-        not required_reader_scopes
-        or has_blank_scope(scopes=required_reader_scopes)
-        or not set(required_reader_scopes).issubset(held)
-    ):
+    # ``has_reader_scopes`` refuses an empty or blank requirement (it would admit everyone) and
+    # accepts a held wildcard such as ``user/*.*`` for a required ``user/chat.read``.
+    if not has_reader_scopes(scopes=held, required_scopes=tuple(reader_scopes)):  # a generator is used up once
         return AdminAccess.denied(reason=DenialReason.NOT_A_READER)
     slugs = {slug for scope in held if (slug := slug_from_access_scope(scope=scope)) is not None}
     if not slugs:

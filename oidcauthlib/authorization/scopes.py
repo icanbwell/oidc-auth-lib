@@ -1,4 +1,4 @@
-"""Scope predicates: the patient deny and the all-of match on required scopes."""
+"""Scope predicates: the patient deny, the all-of match on required scopes, and wildcard covering."""
 
 from collections.abc import Collection, Iterable
 
@@ -56,3 +56,62 @@ def has_admin_scopes(*, scopes: Iterable[str], required_scopes: Collection[str])
     if has_patient_scope(scopes=held):
         return False
     return set(required).issubset(held)
+
+
+WILDCARD = "*"
+
+
+def _split_scope(*, scope: str) -> tuple[str, str, str] | None:
+    """``context/resource.action`` as ``(context, resource, action)``; ``None`` for any other shape.
+
+    A scope without a ``/`` or a ``.`` after it, with an empty part, or with a second ``/``
+    has no wildcard meaning and is only ever compared exactly. Nothing is trimmed or case-folded.
+    """
+    context, slash, rest = scope.partition("/")
+    resource, dot, action = rest.rpartition(".")
+    if not slash or not dot or "/" in rest or not context or not resource or not action:
+        return None
+    return context, resource, action
+
+
+def scope_covers(*, held: str, required: str) -> bool:
+    """True when the ``held`` scope satisfies the ``required`` scope.
+
+    Equal strings always do. Otherwise both must have the shape ``context/resource.action`` with
+    the same context, and the held resource and the held action must each equal the required
+    one or be ``*``. So ``user/*.*``, ``user/*.read``, ``user/chat.*`` and ``user/chat.read`` all
+    cover ``user/chat.read``, while ``user/*.write``, ``user/other.read`` and ``*/*.*`` do not:
+    ``*`` is never accepted as a context, so ``admin/*.*`` does not cover a ``user/`` scope.
+
+    Matching stays as strict as the exact match it extends: no trimming, no case folding, so
+    ``User/*.*`` and `` user/*.*`` cover nothing. A required scope that is itself a wildcard
+    is covered only by an equal one.
+    """
+    if held == required:
+        return True
+    held_parts, required_parts = _split_scope(scope=held), _split_scope(scope=required)
+    if held_parts is None or required_parts is None:
+        return False
+    held_context, held_resource, held_action = held_parts
+    required_context, required_resource, required_action = required_parts
+    return (
+        held_context == required_context
+        and held_context != WILDCARD
+        and held_resource in (WILDCARD, required_resource)
+        and held_action in (WILDCARD, required_action)
+    )
+
+
+def has_reader_scopes(*, scopes: Iterable[str], required_scopes: Collection[str]) -> bool:
+    """True when every required scope is covered by some held scope (see ``scope_covers``).
+
+    The same guards as ``has_admin_scopes``: an empty requirement or one with a blank entry is
+    False, and non-string held entries are ignored. Unlike ``has_admin_scopes`` this is the
+    reader tier's check only; administrator scopes stay an exact match. The ``patient/`` deny
+    is the caller's job (``resolve_admin_access`` applies it first).
+    """
+    required = tuple(required_scopes)
+    if not required or has_blank_scope(scopes=required):
+        return False
+    held = [scope for scope in scopes if isinstance(scope, str)]
+    return all(any(scope_covers(held=scope, required=need) for scope in held) for need in required)
