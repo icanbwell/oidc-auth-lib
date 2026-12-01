@@ -318,17 +318,53 @@ def test_scopes_satisfy_deny_prefix(held: list[str], required: list[str], expect
     )
 
 
-@pytest.mark.parametrize("required", [[], [""], ["  "], [None], iter(())])
-def test_scopes_satisfy_empty_requirement_fails_closed(required: object) -> None:
+@pytest.mark.parametrize(
+    "required",
+    [[], [""], ["  "], [None], iter(()), ["user/a.read", None], ["user/a.read", ""], ["user/a.read", "\u200b"]],
+)
+def test_scopes_satisfy_bad_requirement_fails_closed(required: object) -> None:
     assert scopes_satisfy(held_scopes=["user/*.*", ""], required_scopes=required) is False  # type: ignore[arg-type]
 
 
-def test_scopes_satisfy_ignores_blank_and_non_string_entries() -> None:
+@pytest.mark.parametrize("deny", [[None], [""], ["  "], ["patient/", None], ["patient/", ""], iter([None])])
+def test_scopes_satisfy_bad_deny_prefix_fails_closed(deny: object) -> None:
+    assert (
+        scopes_satisfy(held_scopes=["user/*.*"], required_scopes=["user/a.read"], deny_scope_prefixes=deny)  # type: ignore[arg-type]
+        is False
+    )
+
+
+def test_scopes_satisfy_ignores_blank_and_non_string_held_entries() -> None:
     assert (
         scopes_satisfy(
             held_scopes=["", " ", None, "user/*.*"],  # type: ignore[list-item]
-            required_scopes=["user/skills.write", "", None],  # type: ignore[list-item]
-            deny_scope_prefixes=["", None],  # type: ignore[list-item]
+            required_scopes=["user/skills.write"],
+            deny_scope_prefixes=["patient/"],
+        )
+        is True
+    )
+
+
+@pytest.mark.parametrize("bare", ["user/a.read", b"user/a.read", ""])
+@pytest.mark.parametrize("argument", ["held_scopes", "required_scopes", "deny_scope_prefixes"])
+def test_scopes_satisfy_rejects_bare_string(argument: str, bare: object) -> None:
+    kwargs: dict[str, object] = {
+        "held_scopes": ["user/a.read"],
+        "required_scopes": ["user/a.read"],
+        "deny_scope_prefixes": ["patient/"],
+    }
+    kwargs[argument] = bare
+    with pytest.raises(TypeError, match=argument):
+        scopes_satisfy(**kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("wrap", [list, tuple, set, frozenset, lambda v: iter(v), lambda v: (x for x in v)])
+def test_scopes_satisfy_accepts_any_non_string_iterable(wrap: object) -> None:
+    assert (
+        scopes_satisfy(
+            held_scopes=wrap(["user/a.read"]),  # type: ignore[operator]
+            required_scopes=wrap(["user/a.read"]),  # type: ignore[operator]
+            deny_scope_prefixes=wrap(["patient/"]),  # type: ignore[operator]
         )
         is True
     )

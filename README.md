@@ -105,7 +105,7 @@ access = resolve_admin_access(
   version, with no code change in the service.
   Administrator scopes stay an exact match. The `patient/` deny still applies first. `scope_covers` and
   `has_reader_scopes` live in `oidcauthlib.authorization.scopes`; `scopes_satisfy` (every required scope
-  covered, optional deny prefixes such as `patient/`, empty requirement is False) is also exported from `oidcauthlib.authorization`.
+  covered, optional deny prefixes such as `patient/`; an empty requirement, or a blank entry in the requirement or deny list, is False; a bare string argument raises `TypeError`) is also exported from `oidcauthlib.authorization`.
 - **Blank scopes:** an admin or reader scope list that is empty, or has a blank entry, admits nobody, and
   `validate_reader_configuration` refuses a blank or padded entry in either list.
 - **Auditing:** the all-tenants grant logs one info line with the client count, never a slug or key. The package
