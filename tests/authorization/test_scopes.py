@@ -1,3 +1,6 @@
+import itertools
+import re
+
 import pytest
 
 from oidcauthlib.authorization.scopes import (
@@ -193,3 +196,65 @@ def test_administrator_scopes_stay_an_exact_match() -> None:
     # Only the reader check understands wildcards: a held wildcard never satisfies an administrator scope.
     assert not has_admin_scopes(scopes=["admin/*.*"], required_scopes=["admin/chat.read"])
     assert not has_admin_scopes(scopes=["user/*.*"], required_scopes=["user/chat.read"])
+
+
+# An independent statement of the rule, written as a regular expression so it shares no code with
+# ``scope_covers``: ``context/resource.action`` where the context has no ``/``, the resource has no ``/``
+# (it may contain dots), and the action is everything after the last dot (no dot, no slash).
+_SHAPE = re.compile(r"(?P<context>[^/]+)/(?P<resource>[^/]+)\.(?P<action>[^./]+)")
+
+
+def _oracle_covers(*, held: str, required: str) -> bool:
+    if held == required:
+        return True
+    held_match, required_match = _SHAPE.fullmatch(held), _SHAPE.fullmatch(required)
+    if held_match is None or required_match is None:
+        return False
+    if held_match["context"] != required_match["context"] or held_match["context"] == "*":
+        return False
+    if "*" in (required_match["resource"], required_match["action"]):
+        return False
+    return held_match["resource"] in ("*", required_match["resource"]) and held_match["action"] in (
+        "*",
+        required_match["action"],
+    )
+
+
+_CONTEXTS = ["user", "admin", "access", "patient", "*", "User", " user", "user ", "", "a.b"]
+_RESOURCES = ["chat", "other", "*", "", "chat.sub", "Chat", "\uff0a", "a/b"]
+_ACTIONS = ["read", "write", "*", "", "Read", "re.ad", "*\n"]
+_GRID = ["/".join([c, f"{r}.{a}"]) for c, r, a in itertools.product(_CONTEXTS, _RESOURCES, _ACTIONS)]
+_GRID += ["user", "user/chat", "user/chat.", "/chat.read", ".read", "user/.", "*", "*/*", "", " "]
+
+
+def test_scope_covers_agrees_with_an_independent_oracle_over_a_large_grid() -> None:
+    mismatches = [
+        (held, required)
+        for held, required in itertools.product(_GRID, _GRID)
+        if scope_covers(held=held, required=required) != _oracle_covers(held=held, required=required)
+    ]
+
+    assert mismatches == []
+
+
+def test_the_grid_exercises_both_outcomes_and_the_intended_wildcards() -> None:
+    covered = [
+        (held, required)
+        for held, required in itertools.product(_GRID, _GRID)
+        if held != required and scope_covers(held=held, required=required)
+    ]
+
+    assert len(covered) > 100
+    assert ("user/*.*", "user/chat.read") in covered
+    assert ("user/*.read", "user/chat.read") in covered
+    assert ("user/chat.*", "user/chat.read") in covered
+
+
+@pytest.mark.parametrize("scope", _GRID)
+def test_every_scope_covers_itself(scope: str) -> None:
+    assert scope_covers(held=scope, required=scope)
+
+
+@pytest.mark.parametrize("held", ["other/*.*", "admin/*.*", "access/*.*", "system/*.*", "*/*.*", "patient/*.*"])
+def test_a_wildcard_from_another_context_never_covers_a_user_scope(held: str) -> None:
+    assert not scope_covers(held=held, required="user/chat.read")
