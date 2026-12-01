@@ -95,7 +95,10 @@ access = resolve_admin_access(
   (before `/`) is equal and the resource and the action (split at the last `.`) each equal the required one or
   are `*`. So a held `user/*.*`, `user/*.read` or `user/chat.*` satisfies a required `user/chat.read`.
   `*` is never a context (`admin/*.*` does not cover a `user/` scope), nothing is trimmed or case-folded
-  (`User/*.*` covers nothing), and a scope not shaped `context/resource.action` is compared exactly.
+  (`User/*.*` covers nothing), a scope not shaped `context/resource.action` is compared exactly, and a
+  *required* wildcard is covered only by an equal scope. `validate_reader_configuration` refuses any reader
+  scope that contains `*`. A resource with a dot (`user/a.b.read`) is covered by `user/*.*` and `user/*.read`
+  but not by `user/a.*`.
   Administrator scopes stay an exact match. The `patient/` deny still applies first. `scope_covers` and
   `has_reader_scopes` live in `oidcauthlib.authorization.scopes`.
 - **Blank scopes:** an admin or reader scope list that is empty, or has a blank entry, admits nobody, and

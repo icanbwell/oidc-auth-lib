@@ -85,7 +85,12 @@ def scope_covers(*, held: str, required: str) -> bool:
 
     Matching stays as strict as the exact match it extends: no trimming, no case folding, so
     ``User/*.*`` and `` user/*.*`` cover nothing. A required scope that is itself a wildcard
-    is covered only by an equal one.
+    (``user/*.read``) is covered only by an equal one: a requirement is meant to name one
+    permission, and ``validate_reader_configuration`` refuses a wildcard reader scope.
+
+    The resource and action are split at the last ``.``, so a resource that contains a dot
+    (``user/a.b.read`` is resource ``a.b``) is covered by ``user/*.*`` and ``user/*.read`` but not
+    by ``user/a.*`` (resource ``a``). That fails closed.
     """
     if held == required:
         return True
@@ -94,6 +99,8 @@ def scope_covers(*, held: str, required: str) -> bool:
         return False
     held_context, held_resource, held_action = held_parts
     required_context, required_resource, required_action = required_parts
+    if WILDCARD in (required_resource, required_action):
+        return False
     return (
         held_context == required_context
         and held_context != WILDCARD

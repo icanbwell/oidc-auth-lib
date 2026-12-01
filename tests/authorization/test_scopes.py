@@ -140,6 +140,23 @@ def test_a_one_shot_iterator_requirement_is_read_once_and_never_admits_everyone(
         ("", "user/chat.read", False),
         ("example/reader", "example/reader", True),
         ("example/*", "example/reader", False),
+        # A required wildcard is covered only by an equal scope.
+        ("user/*.*", "user/*.read", False),
+        ("user/*.*", "user/*.write", False),
+        ("user/*.*", "user/chat.*", False),
+        ("access/*.*", "access/x.*", False),
+        ("user/*.read", "user/*.read", True),
+        ("*/x.y", "*/x.y", True),
+        # A resource with a dot is split at the last dot; fail closed for a narrower held wildcard.
+        ("user/*.*", "user/a.b.read", True),
+        ("user/*.read", "user/a.b.read", True),
+        ("user/a.*", "user/a.b.read", False),
+        ("user/chat.*", "user/chat..read", False),
+        # Look-alikes and stray whitespace cover nothing.
+        ("user/\uff0a.\uff0a", "user/chat.read", False),
+        ("user/*.*\n", "user/chat.read", False),
+        ("user/*.*\t", "user/chat.read", False),
+        ("access/*.*", "access/x.y", True),
     ],
 )
 def test_scope_covers(held: str, required: str, expected: bool) -> None:

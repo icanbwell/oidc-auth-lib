@@ -45,7 +45,8 @@ Option 2. `resolve_admin_access` takes scopes, the all-of administrator and read
   Qureshi): a held scope covers a required one when the context is equal and the resource and the action each
   equal the required one or are `*`, so `user/*.*` and `user/*.read` satisfy `user/chat.read`, as in the FHIR scope
   model. `*` is never accepted as a context, there is still no trimming or case folding, and administrator
-  scopes stay an exact match. The cost: anyone holding a broad `user/` wildcard plus an `access/<slug>.*` scope is a
+  scopes stay an exact match. A *required* wildcard is covered only by an equal scope, and
+  `validate_reader_configuration` refuses any reader scope that contains `*`. The cost: anyone holding a broad `user/` wildcard plus an `access/<slug>.*` scope is a
   reader of that tenant, so the reader group is as wide as the wildcard's holders. `patient/` still denies first.
 - Two client names that lowercase alike make their slug ambiguous: the slug selects nothing. The wildcard still
   covers those clients, because it means every client in the mapping.

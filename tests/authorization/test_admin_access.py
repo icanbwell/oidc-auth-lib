@@ -377,6 +377,22 @@ def test_a_held_wildcard_satisfies_the_reader_scope(
     assert access.denial_reason == reason
 
 
+@pytest.mark.parametrize(
+    ("required", "tier"),
+    [
+        (["user/*.read"], None),
+        (["user/chat.*"], None),
+        (["user/*.*"], AdminTier.READER),  # an equal scope still matches, but the validator refuses this config
+    ],
+)
+def test_a_broader_held_wildcard_does_not_satisfy_a_different_wildcard_requirement(
+    required: list[str], tier: AdminTier | None
+) -> None:
+    access = _resolve(scopes=["user/*.*", "access/syntheticone.*"], reader_scopes=required)
+
+    assert access.tier is tier
+
+
 def test_a_held_wildcard_does_not_select_every_client_without_the_all_tenants_flag() -> None:
     access = _resolve(scopes=["user/*.*", "access/*.*"], reader_scopes=CHAT_READ)
 
