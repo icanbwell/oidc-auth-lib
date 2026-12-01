@@ -54,7 +54,7 @@ Option 2. `resolve_admin_access` takes scopes, the all-of administrator and read
   authorized less than a narrower one. The alternative, an exact `user/chat.read` only, keeps the tier separate from
   FHIR data scopes but needs the identity provider to issue that scope to every operator; that remains the
   narrower grant and services can keep configuring it. The rule is on by default; a reviewer asked for an
-  opt-in flag defaulting to exact match, and the owner declined it (PR #81).
+  opt-in flag defaulting to exact match, and the owner declined it (PR #81). `scopes_satisfy` (BAI-2117) exports the same covering rule as a general all-of check with optional deny prefixes, for services that gate a route on a scope other than the tiers; it adds no new rule.
 - Two client names that lowercase alike make their slug ambiguous: the slug selects nothing. The wildcard still
   covers those clients, because it means every client in the mapping.
 - Two parsers read the client-key mapping. The lenient one keeps the behavior existing services rely on; the

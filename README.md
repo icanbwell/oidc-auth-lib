@@ -12,12 +12,12 @@ a key-value store.
 manager = OidcUserInfoManager(
     auth_config_reader=auth_config_reader,
     well_known_configuration_manager=well_known_configuration_manager,
-    store=store,                      # py-key-value-aio store; yours, not shared with other services
+    store=store,  # py-key-value-aio store; yours, not shared with other services
     cache_collection="oidc-user-info-cache",
     cache_ttl_seconds=86400,
     fetch_timeout_seconds=30,
-    scope_claims=["custom:scope"],    # optional extra claims holding scopes
-    group_claims=["groups"],          # optional claims holding group names, used whole as scopes
+    scope_claims=["custom:scope"],  # optional extra claims holding scopes
+    group_claims=["groups"],  # optional claims holding group names, used whole as scopes
     scope_remove_prefixes=["fhir/prod/"],
 )
 scopes = await manager.get_scopes_from_user_info_async(access_token=token)
@@ -104,7 +104,8 @@ access = resolve_admin_access(
   (before, only scopes ending in `*.*`). It takes effect for a service on its next dependency bump to this
   version, with no code change in the service.
   Administrator scopes stay an exact match. The `patient/` deny still applies first. `scope_covers` and
-  `has_reader_scopes` live in `oidcauthlib.authorization.scopes`.
+  `has_reader_scopes` live in `oidcauthlib.authorization.scopes`; `scopes_satisfy` (every required scope
+  covered, optional deny prefixes such as `patient/`, empty requirement is False) is also exported from `oidcauthlib.authorization`.
 - **Blank scopes:** an admin or reader scope list that is empty, or has a blank entry, admits nobody, and
   `validate_reader_configuration` refuses a blank or padded entry in either list.
 - **Auditing:** the all-tenants grant logs one info line with the client count, never a slug or key. The package

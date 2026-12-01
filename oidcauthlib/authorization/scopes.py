@@ -123,3 +123,35 @@ def has_reader_scopes(*, scopes: Iterable[str], required_scopes: Collection[str]
         return False
     held = [scope for scope in scopes if isinstance(scope, str)]
     return all(any(scope_covers(held=scope, required=need) for scope in held) for need in required)
+
+
+def _present(*, scopes: Iterable[str]) -> tuple[str, ...]:
+    """The entries that are non-blank strings; anything else is ignored."""
+    return tuple(scope for scope in scopes if isinstance(scope, str) and scope.strip())
+
+
+def scopes_satisfy(
+    *,
+    held_scopes: Iterable[str],
+    required_scopes: Iterable[str],
+    deny_scope_prefixes: Iterable[str] = (),
+) -> bool:
+    """True when every required scope is covered by some held scope and no held scope is denied.
+
+    Coverage is ``scope_covers`` unchanged. A held scope is denied when, trimmed and casefolded
+    (as ``has_patient_scope`` does), it starts with any deny prefix, also trimmed and casefolded,
+    for example ``patient/``. The deny check runs over every held scope, covering or not, and
+    wins over coverage.
+
+    Fails closed: no required scope left after ignoring blank entries is False, so an unset
+    requirement never admits a caller. Blank and non-string entries are ignored in all three
+    arguments; the inputs are read once and not modified.
+    """
+    required = _present(scopes=required_scopes)
+    if not required:
+        return False
+    held = _present(scopes=held_scopes)
+    deny = tuple(normalize_scope(scope=prefix) for prefix in _present(scopes=deny_scope_prefixes))
+    if any(normalize_scope(scope=scope).startswith(deny) for scope in held if deny):
+        return False
+    return all(any(scope_covers(held=scope, required=need) for scope in held) for need in required)

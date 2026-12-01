@@ -26,7 +26,11 @@ from oidcauthlib.authorization.reader_configuration import (
     ReaderConfigurationError,
     validate_reader_configuration,
 )
-from oidcauthlib.authorization.scopes import has_admin_scopes, has_patient_scope
+from oidcauthlib.authorization.scopes import (
+    has_admin_scopes,
+    has_patient_scope,
+    scopes_satisfy,
+)
 
 __all__ = [
     "AdminAccess",
@@ -40,6 +44,7 @@ __all__ = [
     "parse_client_keys_lenient",
     "parse_client_keys_strict",
     "resolve_admin_access",
+    "scopes_satisfy",
     "slug_from_access_scope",
     "validate_reader_configuration",
 ]
