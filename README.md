@@ -99,6 +99,10 @@ access = resolve_admin_access(
   *required* wildcard is covered only by an equal scope. `validate_reader_configuration` refuses any reader
   scope that contains `*`. A resource with a dot (`user/a.b.read`) is covered by `user/*.*` and `user/*.read`
   but not by `user/a.*`.
+  **Release note (minor release):** this changes reader-tier results for callers that hold a covering wildcard
+  (`reader` instead of denied) and makes `validate_reader_configuration` refuse any reader scope containing `*`
+  (before, only scopes ending in `*.*`). It takes effect for a service on its next dependency bump to this
+  version, with no code change in the service.
   Administrator scopes stay an exact match. The `patient/` deny still applies first. `scope_covers` and
   `has_reader_scopes` live in `oidcauthlib.authorization.scopes`.
 - **Blank scopes:** an admin or reader scope list that is empty, or has a blank entry, admits nobody, and

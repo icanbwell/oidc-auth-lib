@@ -48,6 +48,13 @@ Option 2. `resolve_admin_access` takes scopes, the all-of administrator and read
   scopes stay an exact match. A *required* wildcard is covered only by an equal scope, and
   `validate_reader_configuration` refuses any reader scope that contains `*`. The cost: anyone holding a broad `user/` wildcard plus an `access/<slug>.*` scope is a
   reader of that tenant, so the reader group is as wide as the wildcard's holders. `patient/` still denies first.
+  Why the wildcard is wanted despite that: SMART on FHIR scope syntax defines `*` for the resource type and the
+  permission, and the FHIR server already honors it, so a caller authorized with `user/*.*` is a reader by the same
+  rule the server applies to that token. Exact matching made this library the one place where a broader scope
+  authorized less than a narrower one. The alternative, an exact `user/chat.read` only, keeps the tier separate from
+  FHIR data scopes but needs the identity provider to issue that scope to every operator; that remains the
+  narrower grant and services can keep configuring it. The rule is on by default; a reviewer asked for an
+  opt-in flag defaulting to exact match, and the owner declined it (PR #81).
 - Two client names that lowercase alike make their slug ambiguous: the slug selects nothing. The wildcard still
   covers those clients, because it means every client in the mapping.
 - Two parsers read the client-key mapping. The lenient one keeps the behavior existing services rely on; the
