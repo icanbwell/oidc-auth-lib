@@ -91,6 +91,20 @@ access = resolve_admin_access(
   `access/*.*` selects every client only when `allow_all_tenants=True`, including a client whose own slug is
   ambiguous. An ambiguous slug is logged by slug only, through the standard `logging` module (the package
   configures no logger of its own).
+- **Reader scope wildcards (BAI-2105):** a held scope covers a required reader scope when the context
+  (before `/`) is equal and the resource and the action (split at the last `.`) each equal the required one or
+  are `*`. So a held `user/*.*`, `user/*.read` or `user/chat.*` satisfies a required `user/chat.read`.
+  `*` is never a context (`admin/*.*` does not cover a `user/` scope), nothing is trimmed or case-folded
+  (`User/*.*` covers nothing), a scope not shaped `context/resource.action` is compared exactly, and a
+  *required* wildcard is covered only by an equal scope. `validate_reader_configuration` refuses any reader
+  scope that contains `*`. A resource with a dot (`user/a.b.read`) is covered by `user/*.*` and `user/*.read`
+  but not by `user/a.*`.
+  **Release note (minor release):** this changes reader-tier results for callers that hold a covering wildcard
+  (`reader` instead of denied) and makes `validate_reader_configuration` refuse any reader scope containing `*`
+  (before, only scopes ending in `*.*`). It takes effect for a service on its next dependency bump to this
+  version, with no code change in the service.
+  Administrator scopes stay an exact match. The `patient/` deny still applies first. `scope_covers` and
+  `has_reader_scopes` live in `oidcauthlib.authorization.scopes`.
 - **Blank scopes:** an admin or reader scope list that is empty, or has a blank entry, admits nobody, and
   `validate_reader_configuration` refuses a blank or padded entry in either list.
 - **Auditing:** the all-tenants grant logs one info line with the client count, never a slug or key. The package

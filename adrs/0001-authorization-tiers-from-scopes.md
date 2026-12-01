@@ -1,6 +1,6 @@
 # 0001. Administrator and tenant-reader tiers from OAuth scopes
 
-- Status: proposed. No Tech Design Review is required, decided by Imran Qureshi (BAI-1945). Scope: this package moves scope-to-tier logic that services already run into one shared, tested place. It adds no service, datastore, event, FHIR resource usage or client-facing API, and it changes no existing behavior. No EA review was held and no EA approval is claimed. A change beyond that scope needs its own review. The scope convention it builds on is documented in the [FHIR server security guide](https://github.com/icanbwell/fhir-server/blob/main/readme/security.md), section 5.
+- Status: proposed. No Tech Design Review is required, decided by Imran Qureshi (BAI-1945). Scope: this package moves scope-to-tier logic that services already run into one shared, tested place. It adds no service, datastore, event, FHIR resource usage or client-facing API, and it changes no existing behavior, with one exception: the BAI-2105 amendment below changes reader-tier outcomes (a held `user/*.*`, `user/*.read` or `user/chat.*` now satisfies a required `user/chat.read`, and any reader scope containing `*` is refused at startup). That amendment is an owner decision (Imran Qureshi, 2026-12-01). The owner's position is that it is not a new pattern: the FHIR server already treats `user/*.*` and `user/*.read` as covering scopes (security guide section 5.1, implemented in `evaluateResourceTypeScopeMatch` in `src/operations/security/scopesValidator.js`), so a Tech Design Review for a pattern new to the org does not apply. No design review and no EA waiver is recorded for the amendment, and none is claimed. No EA review was held and no EA approval is claimed. A change beyond that scope needs its own review. The scope convention it builds on is documented in the [FHIR server security guide](https://github.com/icanbwell/fhir-server/blob/main/readme/security.md), section 5.
 - Ticket: BAI-1945
 
 ## Context and problem statement
@@ -41,6 +41,20 @@ Option 2. `resolve_admin_access` takes scopes, the all-of administrator and read
 - The `access/` prefix and `.*` suffix match exactly and case-sensitively, as the FHIR server's `access/` check does,
   so this package never grants more than the server would. Only the `patient/` deny is case-insensitive, because it
   can only deny. A slug matches a client name with ASCII letters lowercased and no other folding.
+- Reader scopes are matched with a covering rule, not an exact subset (amendment, BAI-2105, decided by Imran
+  Qureshi): a held scope covers a required one when the context is equal and the resource and the action each
+  equal the required one or are `*`, so `user/*.*` and `user/*.read` satisfy `user/chat.read`, as in the FHIR scope
+  model (security guide section 5.1; `evaluateResourceTypeScopeMatch` in the FHIR server's `scopesValidator.js`). `*` is never accepted as a context, there is still no trimming or case folding, and administrator
+  scopes stay an exact match. A *required* wildcard is covered only by an equal scope, and
+  `validate_reader_configuration` refuses any reader scope that contains `*`. The cost: anyone holding a broad `user/` wildcard plus an `access/<slug>.*` scope is a
+  reader of that tenant, so the reader group is as wide as the wildcard's holders. `patient/` still denies first.
+  Why the wildcard is wanted despite that: SMART on FHIR scope syntax defines `*` for the resource type and the
+  permission, and the FHIR server already honors it, so a caller authorized with `user/*.*` is a reader by the same
+  rule the server applies to that token. Exact matching made this library the one place where a broader scope
+  authorized less than a narrower one. The alternative, an exact `user/chat.read` only, keeps the tier separate from
+  FHIR data scopes but needs the identity provider to issue that scope to every operator; that remains the
+  narrower grant and services can keep configuring it. The rule is on by default; a reviewer asked for an
+  opt-in flag defaulting to exact match, and the owner declined it (PR #81).
 - Two client names that lowercase alike make their slug ambiguous: the slug selects nothing. The wildcard still
   covers those clients, because it means every client in the mapping.
 - Two parsers read the client-key mapping. The lenient one keeps the behavior existing services rely on; the

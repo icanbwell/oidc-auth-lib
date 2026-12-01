@@ -16,7 +16,7 @@ from oidcauthlib.authorization.scopes import PATIENT_SCOPE_PREFIX, has_blank_sco
 # Scopes every token carries; as a reader requirement they would admit everyone.
 GENERIC_SCOPES = frozenset({"openid", "profile", "email", "address", "phone", "offline_access", "groups"})
 # A reader scope with this suffix would read like the all-tenants access scope.
-WILDCARD_SCOPE_SUFFIX = "*.*"
+WILDCARD_CHARACTER = "*"
 
 
 def _is_ordinary_caller_scope(scope: str) -> bool:
@@ -55,7 +55,7 @@ def validate_reader_configuration(
             ``*``; a reader scope overlaps an administrator scope, starts with
             ``access/`` or ``patient/``, is generic (``openid``, ``profile``,
             ``email``, ``address``, ``phone``, ``offline_access``, ``groups``) or
-            ends in ``*.*``; or any administrator scope starts with ``access/`` (a
+            contains ``*``; or any administrator scope starts with ``access/`` (a
             reader holding ``access/*.*`` would then be an administrator).
     """
     # Materialize: the lists are read several times, and a generator is used up by the first pass.
@@ -95,8 +95,8 @@ def validate_reader_configuration(
             )
         if normalized in GENERIC_SCOPES:
             raise ReaderConfigurationError("a reader scope is a generic scope every token carries")
-        if normalized.endswith(WILDCARD_SCOPE_SUFFIX):
-            raise ReaderConfigurationError(f"a reader scope ends in '{WILDCARD_SCOPE_SUFFIX}'")
+        if WILDCARD_CHARACTER in normalized:
+            raise ReaderConfigurationError(f"a reader scope contains '{WILDCARD_CHARACTER}'")
     if any(normalize_scope(scope=scope).startswith(ACCESS_SCOPE_PREFIX) for scope in admins):
         raise ReaderConfigurationError(
             f"an administrator scope starts with '{ACCESS_SCOPE_PREFIX}': "

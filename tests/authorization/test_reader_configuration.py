@@ -32,6 +32,11 @@ VALID_KEYS = "SyntheticOne=synthetic-key-1,SyntheticTwo=synthetic-key-2"
         (["Email"], ["example/admin"], VALID_KEYS),
         (["groups"], ["example/admin"], VALID_KEYS),
         (["example/*.*"], ["example/admin"], VALID_KEYS),
+        (["user/*.read"], ["example/admin"], VALID_KEYS),
+        (["user/chat.*"], ["example/admin"], VALID_KEYS),
+        (["user/*.write"], ["example/admin"], VALID_KEYS),
+        (["*/chat.read"], ["example/admin"], VALID_KEYS),
+        (["example/reader", "user/*.*"], ["example/admin"], VALID_KEYS),
         (["example/reader"], ["access/*.*"], VALID_KEYS),
         (["example/reader"], ["Access/Anything.*"], VALID_KEYS),
         (["example/reader"], ["access/acme.*", "example/admin"], VALID_KEYS),
@@ -144,3 +149,29 @@ def test_an_administrator_requirement_with_a_specific_scope_is_accepted(
     reader_scopes: list[str], admin_scopes: list[str]
 ) -> None:
     validate_reader_configuration(reader_scopes=reader_scopes, admin_scopes=admin_scopes, client_keys_raw=VALID_KEYS)
+
+
+@pytest.mark.parametrize(
+    "reader_scope",
+    [
+        "user/*.*",
+        "user/*.read",
+        "user/chat.*",
+        "user/*.write",
+        "*/chat.read",
+        "User/*.read",
+        "USER/CHAT.*",
+        "user/chat.read*",
+    ],
+)
+def test_every_wildcard_reader_scope_is_refused_whatever_its_shape(reader_scope: str) -> None:
+    with pytest.raises(ReaderConfigurationError):
+        validate_reader_configuration(
+            reader_scopes=[reader_scope], admin_scopes=["admin/*.*"], client_keys_raw=VALID_KEYS
+        )
+
+
+def test_the_production_scope_configuration_is_accepted() -> None:
+    validate_reader_configuration(
+        reader_scopes=["user/chat.read"], admin_scopes=["admin/*.*"], client_keys_raw=VALID_KEYS
+    )
