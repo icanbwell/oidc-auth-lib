@@ -149,6 +149,12 @@ def test_a_one_shot_iterator_requirement_is_read_once_and_never_admits_everyone(
         ("user/*.*", "user/chat.*", False),
         ("access/*.*", "access/x.*", False),
         ("user/*.read", "user/*.read", True),
+        # A required PARTIAL wildcard (a `*` anywhere in the resource or action) is covered only by an equal scope.
+        ("user/*.read", "user/*x.read", False),
+        ("user/*.*", "user/chat*.read", False),
+        ("user/*.*", "user/chat.re*", False),
+        ("user/*.*", "user/*x.*", False),
+        ("user/chat*.read", "user/chat*.read", True),
         ("*/x.y", "*/x.y", True),
         # A resource with a dot is split at the last dot; fail closed for a narrower held wildcard.
         ("user/*.*", "user/a.b.read", True),
@@ -212,7 +218,7 @@ def _oracle_covers(*, held: str, required: str) -> bool:
         return False
     if held_match["context"] != required_match["context"] or held_match["context"] == "*":
         return False
-    if "*" in (required_match["resource"], required_match["action"]):
+    if "*" in required_match["resource"] or "*" in required_match["action"]:
         return False
     return held_match["resource"] in ("*", required_match["resource"]) and held_match["action"] in (
         "*",

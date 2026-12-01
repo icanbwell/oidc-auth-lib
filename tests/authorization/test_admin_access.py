@@ -382,7 +382,8 @@ def test_a_held_wildcard_satisfies_the_reader_scope(
     [
         (["user/*.read"], None),
         (["user/chat.*"], None),
-        (["user/*.*"], AdminTier.READER),  # an equal scope still matches, but the validator refuses this config
+        (["user/*x.read"], None),
+        (["user/chat*.read"], None),
     ],
 )
 def test_a_broader_held_wildcard_does_not_satisfy_a_different_wildcard_requirement(
@@ -391,6 +392,13 @@ def test_a_broader_held_wildcard_does_not_satisfy_a_different_wildcard_requireme
     access = _resolve(scopes=["user/*.*", "access/syntheticone.*"], reader_scopes=required)
 
     assert access.tier is tier
+
+
+def test_an_equal_wildcard_requirement_is_still_satisfied_exactly() -> None:
+    # An equal scope matches by equality; validate_reader_configuration refuses such a config at startup.
+    access = _resolve(scopes=["user/*.*", "access/syntheticone.*"], reader_scopes=["user/*.*"])
+
+    assert access.tier is AdminTier.READER
 
 
 def test_a_held_wildcard_does_not_select_every_client_without_the_all_tenants_flag() -> None:
