@@ -11,6 +11,7 @@ from oidcauthlib.authorization.scopes import (
     has_reader_scopes,
     normalize_scope,
     scope_covers,
+    scopes_satisfy,
 )
 
 
@@ -264,3 +265,122 @@ def test_every_scope_covers_itself(scope: str) -> None:
 @pytest.mark.parametrize("held", ["other/*.*", "admin/*.*", "access/*.*", "system/*.*", "*/*.*", "patient/*.*"])
 def test_a_wildcard_from_another_context_never_covers_a_user_scope(held: str) -> None:
     assert not scope_covers(held=held, required="user/chat.read")
+
+
+@pytest.mark.parametrize(
+    ("held", "required", "expected"),
+    [
+        (["user/*.*"], ["user/skills.write"], True),
+        (["user/*.write"], ["user/skills.write"], True),
+        (["user/skills.write"], ["user/skills.write"], True),
+        (["user/skills.*"], ["user/skills.write"], True),
+        (["user/skills.read"], ["user/skills.read"], True),
+        (["user/*.*"], ["user/skills.read"], True),
+        (["user/*.read"], ["user/skills.write"], False),
+        (["user/chat.write"], ["user/skills.write"], False),
+        (["user/skills.read"], ["user/skills.write"], False),
+        (["admin/*.*"], ["user/skills.write"], False),
+        (["*/*.*"], ["user/skills.write"], False),
+        (["patient/*.*"], ["user/skills.write"], False),
+        (["user/*x.write"], ["user/skills.write"], False),
+        (["user/s*.write"], ["user/skills.write"], False),
+        (["User/*.*"], ["user/skills.write"], False),
+        (["user/*.*"], ["user/*.write"], False),
+        (["user/*.*"], ["user/skills*.write"], False),
+        (["user/*.write"], ["user/*.write"], True),
+        (["user/*.*"], ["user/*.*"], True),
+        (["user/*.write", "user/skills.read"], ["user/skills.write", "user/skills.read"], True),
+        (["user/*.write"], ["user/skills.write", "user/skills.read"], False),
+        (["openid", "email"], ["openid"], True),
+        (["openid"], ["email"], False),
+        ([], ["user/skills.write"], False),
+    ],
+)
+def test_scopes_satisfy_matrix(held: list[str], required: list[str], expected: bool) -> None:
+    assert scopes_satisfy(held_scopes=held, required_scopes=required) is expected
+
+
+@pytest.mark.parametrize(
+    ("held", "required", "expected"),
+    [
+        (["user/*.*", "patient/*.*"], ["user/skills.write"], False),
+        (["user/skills.write", "Patient/x"], ["user/skills.write"], False),
+        ([" patient/x", "user/skills.write"], ["user/skills.write"], False),
+        (["user/skills.write"], ["user/skills.write"], True),
+        (["patient/*.*"], ["user/skills.write"], False),
+        (["user/skills.write", "patient.read"], ["user/skills.write"], True),
+    ],
+)
+def test_scopes_satisfy_deny_prefix(held: list[str], required: list[str], expected: bool) -> None:
+    assert (
+        scopes_satisfy(held_scopes=held, required_scopes=required, deny_scope_prefixes=[PATIENT_SCOPE_PREFIX])
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
+    "required",
+    [[], [""], ["  "], [None], iter(()), ["user/a.read", None], ["user/a.read", ""], ["user/a.read", "\u200b"]],
+)
+def test_scopes_satisfy_bad_requirement_fails_closed(required: object) -> None:
+    assert scopes_satisfy(held_scopes=["user/*.*", ""], required_scopes=required) is False  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("deny", [[None], [""], ["  "], ["patient/", None], ["patient/", ""], iter([None])])
+def test_scopes_satisfy_bad_deny_prefix_fails_closed(deny: object) -> None:
+    assert (
+        scopes_satisfy(held_scopes=["user/*.*"], required_scopes=["user/a.read"], deny_scope_prefixes=deny)  # type: ignore[arg-type]
+        is False
+    )
+
+
+def test_scopes_satisfy_ignores_blank_and_non_string_held_entries() -> None:
+    assert (
+        scopes_satisfy(
+            held_scopes=["", " ", None, "user/*.*"],  # type: ignore[list-item]
+            required_scopes=["user/skills.write"],
+            deny_scope_prefixes=["patient/"],
+        )
+        is True
+    )
+
+
+@pytest.mark.parametrize("bare", ["user/a.read", b"user/a.read", ""])
+@pytest.mark.parametrize("argument", ["held_scopes", "required_scopes", "deny_scope_prefixes"])
+def test_scopes_satisfy_rejects_bare_string(argument: str, bare: object) -> None:
+    kwargs: dict[str, object] = {
+        "held_scopes": ["user/a.read"],
+        "required_scopes": ["user/a.read"],
+        "deny_scope_prefixes": ["patient/"],
+    }
+    kwargs[argument] = bare
+    with pytest.raises(TypeError, match=argument):
+        scopes_satisfy(**kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("wrap", [list, tuple, set, frozenset, lambda v: iter(v), lambda v: (x for x in v)])
+def test_scopes_satisfy_accepts_any_non_string_iterable(wrap: object) -> None:
+    assert (
+        scopes_satisfy(
+            held_scopes=wrap(["user/a.read"]),  # type: ignore[operator]
+            required_scopes=wrap(["user/a.read"]),  # type: ignore[operator]
+            deny_scope_prefixes=wrap(["patient/"]),  # type: ignore[operator]
+        )
+        is True
+    )
+
+
+def test_scopes_satisfy_does_not_mutate_inputs_and_accepts_one_shot_iterables() -> None:
+    held = ("user/*.*",)
+    required = frozenset({"user/skills.write"})
+    deny = ("patient/",)
+    assert scopes_satisfy(held_scopes=held, required_scopes=required, deny_scope_prefixes=deny) is True
+    assert (held, required, deny) == (("user/*.*",), frozenset({"user/skills.write"}), ("patient/",))
+    assert scopes_satisfy(held_scopes=iter(held), required_scopes=iter(required), deny_scope_prefixes=iter(deny))
+
+
+def test_scopes_satisfy_is_exported() -> None:
+    from oidcauthlib import authorization
+
+    assert authorization.scopes_satisfy is scopes_satisfy
+    assert "scopes_satisfy" in authorization.__all__

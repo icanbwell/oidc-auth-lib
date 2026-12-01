@@ -123,3 +123,45 @@ def has_reader_scopes(*, scopes: Iterable[str], required_scopes: Collection[str]
         return False
     held = [scope for scope in scopes if isinstance(scope, str)]
     return all(any(scope_covers(held=scope, required=need) for scope in held) for need in required)
+
+
+def _materialize(*, scopes: Iterable[str], name: str) -> tuple[str, ...]:
+    """The entries of ``scopes`` as a tuple; a bare ``str`` or ``bytes`` is a caller bug and raises ``TypeError``.
+
+    A string is an iterable of characters, so it would be read as one-character scopes.
+    """
+    if isinstance(scopes, (str, bytes)):
+        raise TypeError(f"{name} must be an iterable of scopes, not a {type(scopes).__name__}")
+    return tuple(scopes)
+
+
+def scopes_satisfy(
+    *,
+    held_scopes: Iterable[str],
+    required_scopes: Iterable[str],
+    deny_scope_prefixes: Iterable[str] = (),
+) -> bool:
+    """True when every required scope is covered by some held scope and no held scope is denied.
+
+    Coverage is ``scope_covers`` unchanged. A held scope is denied when, trimmed and casefolded
+    (as ``has_patient_scope`` does), it starts with any deny prefix, also trimmed and casefolded,
+    for example ``patient/``. The deny check runs over every held scope, covering or not, and
+    wins over coverage.
+
+    Fails closed: an empty ``required_scopes``, or a blank or non-string entry in
+    ``required_scopes`` or ``deny_scope_prefixes`` (see ``has_blank_scope``; for example an unset
+    setting), is False, so a misconfigured requirement never admits a caller and a misconfigured
+    deny never switches the deny off. Blank and non-string entries in ``held_scopes`` are ignored.
+    A bare ``str`` or ``bytes`` in any of the three arguments raises ``TypeError``. The inputs are
+    read once and not modified.
+    """
+    held_all = _materialize(scopes=held_scopes, name="held_scopes")
+    required = _materialize(scopes=required_scopes, name="required_scopes")
+    deny_all = _materialize(scopes=deny_scope_prefixes, name="deny_scope_prefixes")
+    if not required or has_blank_scope(scopes=required) or has_blank_scope(scopes=deny_all):
+        return False
+    held = tuple(scope for scope in held_all if isinstance(scope, str) and scope.strip())
+    deny = tuple(normalize_scope(scope=prefix) for prefix in deny_all)
+    if deny and any(normalize_scope(scope=scope).startswith(deny) for scope in held):
+        return False
+    return all(any(scope_covers(held=scope, required=need) for scope in held) for need in required)
