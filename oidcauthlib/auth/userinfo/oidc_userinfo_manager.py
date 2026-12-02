@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import re
 from collections.abc import Sequence
 from typing import Any
 from urllib.parse import SplitResult, quote, urlsplit
@@ -20,6 +21,9 @@ from oidcauthlib.utilities.logger.log_levels import SRC_LOG_LEVELS
 
 logger = logging.getLogger(__name__)
 logger.setLevel(SRC_LOG_LEVELS["AUTH"])
+
+# A run of characters that is neither whitespace nor a comma: the pieces the ``patient/`` deny looks inside.
+_SCOPE_PIECE = re.compile(r"[^\s,]+")
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -328,7 +332,7 @@ class OidcUserInfoManager:
 
     @staticmethod
     def _group_values(*, value: Any) -> list[str]:
-        """A group claim as scopes: a string is a space-separated list, each non-blank list item is one scope.
+        """A group claim as scopes: a string is a space-separated list, each non-blank list item, trimmed, is one scope.
 
         A list item is one group name, not a list of scopes: splitting it on spaces would let a group named
         ``Support user/chat.read`` grant ``user/chat.read``. A name that contains a space therefore stays one
@@ -337,14 +341,24 @@ class OidcUserInfoManager:
         Non-string and blank entries are ignored.
         """
         if isinstance(value, list):
-            return [item for item in value if isinstance(item, str) and item.strip()]
+            return [item.strip() for item in value if isinstance(item, str) and item.strip()]
         return OidcUserInfoManager._claim_values(value=value)
 
     def _strip_prefix(self, *, scope: str) -> str:
+        """``scope`` with the first matching prefix removed from each whitespace- or comma-separated piece.
+
+        A scope with no separator is one piece, so this is the plain prefix strip. A scope that holds a separator
+        (a group name such as ``Ops fhir/prod/patient/x.read``, or a comma-joined scope) stays one scope, but each
+        piece is stripped in place and the separators are kept. The ``patient/`` deny looks inside such a scope
+        piece by piece, so it must see the same stripped pieces the grant side would have seen when these were split.
+        """
+        return _SCOPE_PIECE.sub(lambda match: self._strip_piece_prefix(piece=match.group()), scope)
+
+    def _strip_piece_prefix(self, *, piece: str) -> str:
         for prefix in self._scope_remove_prefixes:
-            if scope.startswith(prefix):
-                return scope[len(prefix) :]
-        return scope
+            if piece.startswith(prefix):
+                return piece[len(prefix) :]
+        return piece
 
     @classmethod
     def build_cache_key(cls, *, issuer: str | None, client_id: str | None, subject: str | None) -> str | None:

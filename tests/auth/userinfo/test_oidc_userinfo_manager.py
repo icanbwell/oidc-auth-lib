@@ -16,7 +16,13 @@ from oidcauthlib.auth.well_known_configuration.well_known_configuration_cache_re
 from oidcauthlib.auth.well_known_configuration.well_known_configuration_manager import (
     WellKnownConfigurationManager,
 )
-from oidcauthlib.authorization import AdminTier, ClientSlugResolver, DenialReason, resolve_admin_access
+from oidcauthlib.authorization import (
+    AdminTier,
+    ClientSlugResolver,
+    DenialReason,
+    has_patient_scope,
+    resolve_admin_access,
+)
 
 ISSUER = "https://issuer.example.com"
 USERINFO_URL = f"{ISSUER}/userinfo"
@@ -190,6 +196,39 @@ class TestBuildScopes:
         manager = _Fixture().manager(group_claims=["groups"])
 
         assert manager.build_scopes(claims=claims) == expected
+
+    @pytest.mark.parametrize(
+        "claims",
+        [
+            {"groups": ["fhir/prod/admin", " fhir/prod/patient/x.read"]},
+            {"groups": ["fhir/prod/admin", "Ops fhir/prod/patient/x.read"]},
+            {"groups": ["fhir/prod/admin", "Ops,fhir/prod/patient/x.read"]},
+            {"groups": ["fhir/prod/admin", "Ops\tfhir/prod/patient/x.read"]},
+            {"scope": "fhir/prod/admin fhir/prod/openid,fhir/prod/patient/x.read"},
+        ],
+    )
+    def test_a_prefixed_patient_scope_hidden_in_one_item_still_denies_after_prefix_stripping(
+        self, claims: dict[str, Any]
+    ) -> None:
+        manager = _Fixture().manager(scope_claims=[], group_claims=["groups"], scope_remove_prefixes=["fhir/prod/"])
+
+        scopes = manager.build_scopes(claims=claims)
+        access = resolve_admin_access(
+            scopes=scopes,
+            admin_scopes=["admin"],
+            reader_scopes=["user/chat.read"],
+            clients=ClientSlugResolver.from_client_keys(clients={"Alpha": "synthetic-key"}),
+        )
+
+        assert has_patient_scope(scopes=scopes)
+        assert access.denial_reason is DenialReason.PATIENT_SCOPE
+
+    def test_prefix_stripping_keeps_an_item_with_separators_whole_and_never_grants_a_piece_of_it(self) -> None:
+        manager = _Fixture().manager(group_claims=["groups"], scope_remove_prefixes=["fhir/prod/"])
+
+        scopes = manager.build_scopes(claims={"groups": ["Ops fhir/prod/admin", "  fhir/prod/user/chat.read  "]})
+
+        assert scopes == ["Ops admin", "user/chat.read"]
 
     def test_a_scope_claim_still_splits_on_spaces_while_a_group_claim_does_not(self) -> None:
         manager = _Fixture().manager(scope_claims=["custom:scope"], group_claims=["groups"])
