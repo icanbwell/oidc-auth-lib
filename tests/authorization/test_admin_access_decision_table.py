@@ -21,7 +21,8 @@ CLIENTS = ClientSlugResolver.from_client_keys(
 # What the resolver should map, written out by hand rather than derived from the resolver.
 REFERENCE_KEYS_BY_SLUG = {"alpha": "synthetic-key-alpha", "beta": "synthetic-key-beta"}  # "twin" is ambiguous
 REFERENCE_ALL_KEYS = frozenset({"synthetic-key-alpha", "synthetic-key-beta", "synthetic-key-1", "synthetic-key-2"})
-_ACCESS = re.compile(r"access/(?P<slug>[^/]+?)\.(?:\*|read)")
+# A slug the FHIR server would treat as one code: printable ASCII, no space (the pool holds no other kind).
+_ACCESS = re.compile(r"access/(?P<slug>[\x21-\x7e]+?)\.(?:\*|read)")
 
 SCOPE_POOL = [
     "admin/*.*",
@@ -34,11 +35,21 @@ SCOPE_POOL = [
     "access/unknown.*",
     "access/alpha.write",
     "patient/*.read",
+    # Hostile strings: one scope string that hides a patient scope, a tab-padded wildcard slug, and a space inside a slug.
+    "openid,patient/x.read",
+    "access/\t*.*",
+    "access/al pha.*",
 ]
+HIDDEN_PATIENT_SCOPES = ["patient/*.read", "openid,patient/x.read", "openid\tpatient/x.read", "a patient/x.read"]
+
+
+def _is_patient_scope_string(scope: str) -> bool:
+    """The reference deny: some word of the string (commas read as spaces) starts with ``patient/``."""
+    return any(word.lower().startswith("patient/") for word in scope.replace(",", " ").split())
 
 
 def _reference(*, held: frozenset[str], allow_all_tenants: bool) -> AdminAccess:
-    if any(scope.strip().lower().startswith("patient/") for scope in held):
+    if any(_is_patient_scope_string(scope) for scope in held):
         return AdminAccess.denied(reason=DenialReason.PATIENT_SCOPE)
     if set(ADMIN_SCOPES) <= held:
         return AdminAccess.admin()
@@ -97,9 +108,10 @@ def test_the_scope_pool_reaches_every_tier_and_every_denial_reason(allow_all_ten
 
 @pytest.mark.parametrize("allow_all_tenants", [False, True], ids=["wildcard-off", "wildcard-on"])
 def test_a_patient_scope_denies_first_whatever_other_scopes_are_held(allow_all_tenants: bool) -> None:
-    others = [scope for scope in SCOPE_POOL if not scope.startswith("patient/")]
+    others = [scope for scope in SCOPE_POOL if "patient/" not in scope]
     results = {
-        _resolve(scopes=["patient/*.read", *combo], allow_all_tenants=allow_all_tenants).denial_reason
+        _resolve(scopes=[patient_scope, *combo], allow_all_tenants=allow_all_tenants).denial_reason
+        for patient_scope in HIDDEN_PATIENT_SCOPES
         for size in range(len(others) + 1)
         for combo in itertools.combinations(others, size)
     }
@@ -111,7 +123,7 @@ def test_a_patient_scope_denies_first_whatever_other_scopes_are_held(allow_all_t
 def test_the_administrator_scopes_win_over_the_reader_tier_when_no_patient_scope_is_held(
     allow_all_tenants: bool,
 ) -> None:
-    others = [scope for scope in SCOPE_POOL if scope not in ("admin/*.*", "patient/*.read")]
+    others = [scope for scope in SCOPE_POOL if scope != "admin/*.*" and "patient/" not in scope]
     results = {
         _resolve(scopes=["admin/*.*", *combo], allow_all_tenants=allow_all_tenants)
         for size in range(len(others) + 1)

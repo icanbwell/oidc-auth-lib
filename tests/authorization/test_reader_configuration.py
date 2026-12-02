@@ -178,7 +178,7 @@ def test_every_wildcard_reader_scope_is_refused_whatever_its_shape(reader_scope:
         )
 
 
-def test_the_production_scope_configuration_is_accepted() -> None:
+def test_the_representative_scope_configuration_is_accepted() -> None:
     validate_reader_configuration(
         reader_scopes=["user/chat.read"], admin_scopes=["admin/*.*"], client_keys_raw=VALID_KEYS
     )

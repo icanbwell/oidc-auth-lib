@@ -52,7 +52,11 @@ def slug_from_access_scope(*, scope: str) -> str | None:
     ``normalize_slug``: ``access/Tenant.*`` and ``access/Tenant.read`` give ``tenant``, and ``access/*.*``
     and ``access/*.read`` give ``*``. The scope is not stripped: a padded scope gives ``None``, because the
     reader and administrator requirements match exactly and a held scope must not grant more than the
-    server would.
+    server would. For the same reason a slug with padding or a non-printing character gives ``None``: the raw
+    text between the prefix and the suffix must equal its own ``strip()``, contain no whitespace character
+    (space, tab, newline, no-break space) and be printable (so a zero-width space or a control character is
+    refused). The FHIR server treats such a code as a different, non-matching code. Padding is only tolerated
+    in client names, which ``normalize_slug`` strips when the resolver is built.
 
     Args:
         scope: any scope string.
@@ -62,8 +66,15 @@ def slug_from_access_scope(*, scope: str) -> str | None:
     body = scope[len(ACCESS_SCOPE_PREFIX) :]
     for suffix in ACCESS_SCOPE_SUFFIXES:
         if body.endswith(suffix):
-            return normalize_slug(slug=body[: -len(suffix)]) or None
+            return _normalized_clean_slug(raw=body[: -len(suffix)])
     return None
+
+
+def _normalized_clean_slug(*, raw: str) -> str | None:
+    """``raw`` normalized, or ``None`` when it is empty, padded, or holds whitespace or a non-printing character."""
+    if not raw or raw != raw.strip() or not raw.isprintable() or any(char.isspace() for char in raw):
+        return None
+    return normalize_slug(slug=raw)
 
 
 @dataclass(frozen=True)

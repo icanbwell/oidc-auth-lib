@@ -32,7 +32,7 @@ scopes = await manager.get_scopes_from_user_info_async(access_token=token)
   its client id. A token matching no provider raises `ValueError`; it is never sent to another provider.
 - **Subject check:** for a token that has a `sub`, the userinfo response must carry the same `sub`
   (OIDC Core 5.3.2); a missing or different one raises `ValueError` and nothing is cached.
-- **Cache** key is `oidc-userinfo-scopes:<issuer>:<client_id>:<sub>|v1` with each segment percent-encoded
+- **Cache** key is `oidc-userinfo-scopes:<issuer>:<client_id>:<sub>|v2` with each segment percent-encoded
   (so values containing `:` cannot collide, and two providers never share an entry); only the
   userinfo-derived scopes are stored, never the userinfo response. The token's own scopes are re-derived on every call. A token without
   `sub` or without an issuer, or an empty scope list, is not cached. Changes to a user's entitlements are visible after at most
@@ -86,8 +86,10 @@ access = resolve_admin_access(
 - **Slugs:** `access/<slug>.*` or `access/<slug>.read` selects the client whose name, stripped and with ASCII letters lowercased,
   equals the slug treated the same way; other characters are never folded. Two names that lowercase alike
   make the slug ambiguous and it selects nothing. The `access/` prefix and the suffix (exactly `.*` or `.read`; `.write`, SMART v2 letter suffixes and no suffix select nothing) match exactly and
-  case-sensitively, like the FHIR server's own check, so `Access/Tenant.*` selects nothing. The `patient/` deny
-  is case-insensitive because it can only deny.
+  case-sensitively, like the FHIR server's own check, so `Access/Tenant.*` selects nothing, and a slug with padding,
+  whitespace or a non-printing character inside (`access/\t*.*`, `access/ a.read`) selects nothing. The `patient/` deny
+  is case-insensitive because it can only deny, and it is broader than grant parsing: it also looks inside
+  whitespace- and comma-separated pieces of a scope string, so `openid,patient/x.read` still denies.
   `access/*.*` and `access/*.read` select every client unless `allow_all_tenants=False` is passed (the default is `True`, as in the FHIR server), including a client whose own slug is
   ambiguous. An ambiguous slug is logged by slug only, through the standard `logging` module (the package
   configures no logger of its own).
@@ -118,7 +120,9 @@ access = resolve_admin_access(
   caller that passes `allow_all_tenants` explicitly is unaffected.
 - **Scope parsing and read-capable `access/` scopes (BAI-2168):** `OidcUserInfoManager` splits claim values on the
   space character only (RFC 6749, as the FHIR server does); a comma, tab or newline does not separate scopes, so
-  `a,b` is one scope. This narrows what is parsed. An `access/<slug>.read` scope now selects a tenant like
+  `a,b` is one scope. This narrows what is parsed as grants; the `patient/` deny also looks inside whitespace- and
+  comma-separated pieces, so a hidden `patient/` scope still denies. The scope cache version was bumped to 2 so entries
+  from the earlier parser are not reused. An `access/<slug>.read` scope now selects a tenant like
   `access/<slug>.*`, which widens the reader tier to read-only tenant scopes. Both are Minor release items.
 - **Deliberate differences from the FHIR server:** userinfo scopes are merged with the token's own scopes (the server
   queries userinfo only when the token has no scope); the administrator tier is a configured exact all-of match with

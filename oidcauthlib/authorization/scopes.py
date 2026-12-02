@@ -1,12 +1,18 @@
 """Scope predicates: the patient deny, the all-of match on required scopes, and wildcard covering."""
 
+import re
 from collections.abc import Collection, Iterable
 
 # A token carrying any patient-scoped grant is a patient or patient-app token and
 # is never an administrator, even if it also holds an administrator scope. The
-# check is a prefix match on the trimmed, casefolded scope, so ``Patient/*.read``
-# matches but ``Patient.read`` (no slash) does not.
+# deny is broader than grant parsing: a scope string is also split on whitespace and
+# commas, and a piece that starts with the prefix (trimmed, casefolded) denies, so
+# ``openid<TAB>patient/x.read`` or ``openid,patient/x.read`` still denies although
+# grants are parsed on the space character only. ``Patient/*.read`` matches but
+# ``Patient.read`` (no slash) and ``xpatient/x`` do not.
 PATIENT_SCOPE_PREFIX = "patient/"
+
+_DENY_SEPARATORS = re.compile(r"[\s,]+")
 
 
 def normalize_scope(*, scope: str) -> str:
@@ -27,11 +33,31 @@ def has_blank_scope(*, scopes: Iterable[str]) -> bool:
     return any(not isinstance(scope, str) or not scope.strip() or not scope.isprintable() for scope in scopes)
 
 
-def has_patient_scope(*, scopes: Iterable[str]) -> bool:
-    """True when any scope starts with ``patient/`` (trimmed, case-insensitive); non-string entries are ignored."""
-    return any(
-        isinstance(scope, str) and normalize_scope(scope=scope).startswith(PATIENT_SCOPE_PREFIX) for scope in scopes
+def _pieces(*, scope: str) -> list[str]:
+    """The non-empty pieces of a scope string split on whitespace and commas, trimmed and casefolded.
+
+    Used by deny checks only. Grants are parsed on the space character only, so a string such as
+    ``openid<TAB>patient/x.read`` is one scope to the grant side; the deny side looks inside it.
+    """
+    return [piece for piece in _DENY_SEPARATORS.split(normalize_scope(scope=scope)) if piece]
+
+
+def _is_denied(*, scope: str, prefixes: tuple[str, ...]) -> bool:
+    """True when ``scope`` or any piece of it (see ``_pieces``) starts with one of the normalized ``prefixes``."""
+    return normalize_scope(scope=scope).startswith(prefixes) or any(
+        piece.startswith(prefixes) for piece in _pieces(scope=scope)
     )
+
+
+def has_patient_scope(*, scopes: Iterable[str]) -> bool:
+    """True when any scope, or any whitespace- or comma-separated piece of one, starts with ``patient/``.
+
+    Trimmed and case-insensitive; non-string entries are ignored. Looking inside pieces keeps the deny
+    broader than grant parsing, which splits on the space character only: a hidden
+    ``openid<TAB>patient/x.read`` or ``openid,patient/x.read`` still denies.
+    """
+    prefixes = (PATIENT_SCOPE_PREFIX,)
+    return any(isinstance(scope, str) and _is_denied(scope=scope, prefixes=prefixes) for scope in scopes)
 
 
 def has_admin_scopes(*, scopes: Iterable[str], required_scopes: Collection[str]) -> bool:
@@ -159,10 +185,10 @@ def scopes_satisfy(
 ) -> bool:
     """True when every required scope is covered by some held scope and no held scope is denied.
 
-    Coverage is ``scope_covers`` unchanged. A held scope is denied when, trimmed and casefolded
-    (as ``has_patient_scope`` does), it starts with any deny prefix, also trimmed and casefolded,
-    for example ``patient/``. The deny check runs over every held scope, covering or not, and
-    wins over coverage.
+    Coverage is ``scope_covers`` unchanged. A held scope is denied when it, or any piece of it split
+    on whitespace and commas (as ``has_patient_scope`` does), starts with any deny prefix, all trimmed
+    and casefolded, for example ``patient/``. The deny check runs over every held scope, covering or
+    not, and wins over coverage; it is broader than the grant side on purpose.
 
     Fails closed: an empty ``required_scopes``, or a blank or non-string entry in
     ``required_scopes`` or ``deny_scope_prefixes`` (see ``has_blank_scope``; for example an unset
@@ -178,6 +204,6 @@ def scopes_satisfy(
         return False
     held = tuple(scope for scope in held_all if isinstance(scope, str) and scope.strip())
     deny = tuple(normalize_scope(scope=prefix) for prefix in deny_all)
-    if deny and any(normalize_scope(scope=scope).startswith(deny) for scope in held):
+    if deny and any(_is_denied(scope=scope, prefixes=deny) for scope in held):
         return False
     return all(any(scope_covers(held=scope, required=need) for scope in held) for need in required)
