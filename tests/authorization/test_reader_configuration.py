@@ -162,6 +162,10 @@ def test_an_administrator_requirement_with_a_specific_scope_is_accepted(
         "User/*.read",
         "USER/CHAT.*",
         "user/chat.read*",
+        "system/*.*",
+        "system/*.read",
+        "system/chat.*",
+        "System/*.*",
     ],
 )
 def test_every_wildcard_reader_scope_is_refused_whatever_its_shape(reader_scope: str) -> None:
@@ -175,3 +179,21 @@ def test_the_production_scope_configuration_is_accepted() -> None:
     validate_reader_configuration(
         reader_scopes=["user/chat.read"], admin_scopes=["admin/*.*"], client_keys_raw=VALID_KEYS
     )
+
+
+@pytest.mark.parametrize("reader_scope", ["system/chat.read", "user/chat.read"])
+def test_an_exact_system_or_user_reader_scope_is_accepted(reader_scope: str) -> None:
+    validate_reader_configuration(reader_scopes=[reader_scope], admin_scopes=["admin/*.*"], client_keys_raw=VALID_KEYS)
+
+
+@pytest.mark.parametrize(
+    ("reader_scope", "admin_scope"),
+    [("system/chat.read", "user/chat.read"), ("user/chat.read", "system/chat.read")],
+)
+def test_a_reader_scope_overlapping_an_administrator_scope_through_the_alias_is_refused(
+    reader_scope: str, admin_scope: str
+) -> None:
+    with pytest.raises(ReaderConfigurationError):
+        validate_reader_configuration(
+            reader_scopes=[reader_scope], admin_scopes=[admin_scope], client_keys_raw=VALID_KEYS
+        )

@@ -1,7 +1,7 @@
 # 0001. Administrator and tenant-reader tiers from OAuth scopes
 
 - Status: proposed. No Tech Design Review is required, decided by Imran Qureshi (BAI-1945). Scope: this package moves scope-to-tier logic that services already run into one shared, tested place. It adds no service, datastore, event, FHIR resource usage or client-facing API, and it changes no existing behavior, with one exception: the BAI-2105 amendment below changes reader-tier outcomes (a held `user/*.*`, `user/*.read` or `user/chat.*` now satisfies a required `user/chat.read`, and any reader scope containing `*` is refused at startup). That amendment is an owner decision (Imran Qureshi, 2026-12-01). The owner's position is that it is not a new pattern: the FHIR server already treats `user/*.*` and `user/*.read` as covering scopes (security guide section 5.1, implemented in `evaluateResourceTypeScopeMatch` in `src/operations/security/scopesValidator.js`), so a Tech Design Review for a pattern new to the org does not apply. No design review and no EA waiver is recorded for the amendment, and none is claimed. No EA review was held and no EA approval is claimed. A change beyond that scope needs its own review. The scope convention it builds on is documented in the [FHIR server security guide](https://github.com/icanbwell/fhir-server/blob/main/readme/security.md), section 5.
-- Ticket: BAI-1945
+- Ticket: BAI-1945. Amendment BAI-2168 (fhir-server scope pattern: `system/` alias, `access/*.*` all tenants by default): owner decision, Imran Qureshi, 2026-12-02. No Tech Design Review and no EA waiver is recorded for it, and none is claimed.
 
 ## Context and problem statement
 
@@ -37,7 +37,7 @@ Option 2. `resolve_admin_access` takes scopes, the all-of administrator and read
 - `allowed_client_keys` is `None` only for `admin`; a denied caller carries `frozenset()`. `AdminAccess` enforces
   this on construction.
 - An empty requirement list, or one with a blank entry, admits nobody.
-- `access/*.*` selects every client only when the caller sets `allow_all_tenants`.
+- `access/*.*` selects every client unless the caller passes `allow_all_tenants=False` (default `True` since BAI-2168; it was a required keyword and only `True` selected every client).
 - The `access/` prefix and `.*` suffix match exactly and case-sensitively, as the FHIR server's `access/` check does,
   so this package never grants more than the server would. Only the `patient/` deny is case-insensitive, because it
   can only deny. A slug matches a client name with ASCII letters lowercased and no other folding.
@@ -59,6 +59,30 @@ Option 2. `resolve_admin_access` takes scopes, the all-of administrator and read
   covers those clients, because it means every client in the mapping.
 - Two parsers read the client-key mapping. The lenient one keeps the behavior existing services rely on; the
   strict one is for `validate_reader_configuration`, which a service calls once at startup.
+
+### Amendment BAI-2168: follow fhir-server's scope pattern
+
+- Decision owner: Imran Qureshi, 2026-12-02. Reference: the FHIR server security guide (`readme/security.md`,
+  section 5) and `src/operations/security/scopesManager.js`. No Tech Design Review and no EA waiver is recorded.
+- Options considered: (1) the full pattern (chosen); (2) the `system/` alias only, keeping `access/*.*` opt-in;
+  (3) document the difference and change nothing.
+- What changed:
+  - `user/` and `system/` (the SMART v2 name for backend services) are interchangeable when a held scope covers a
+    reader scope, in both directions: held `system/*.*` or `system/chat.read` satisfies required `user/chat.read`, and
+    held `user/*.*` satisfies required `system/chat.read`. Only those two contexts, case-sensitive; every other rule of
+    `scope_covers` is unchanged (`*` is never a context, a required wildcard is covered only by an equal scope).
+  - Administrator scopes stay an exact match, with no alias and no wildcard. The `patient/` deny still wins first,
+    over `user/`, `system/`, `access/` and administrator scopes.
+  - `validate_reader_configuration` accepts an exact `system/<resource>.<action>` reader scope (the same one permission
+    `user/` and `system/` holders both satisfy) and still refuses any reader scope containing `*`, including
+    `system/*.*`. A reader scope that overlaps an administrator scope through the alias is refused.
+  - `allow_all_tenants` defaults to `True`: `access/*.*` selects every client in the resolver. The keyword stays; the
+    library reads no environment variable, so there is no env wiring to change. Passing `False` keeps the old behavior.
+  - Not adopted: action-suffix handling for `access/` scopes.
+- Risk, stated plainly: any holder of a reader scope (a `user/` or `system/` wildcard or the exact scope) plus
+  `access/*.*` becomes an all-tenant reader in a service that does not pass `allow_all_tenants=False`. A service that
+  passes `False` is unaffected until it changes that setting; changing it is what widens that service. Before a
+  service stops passing `False`, check which callers hold both a reader scope and `access/*.*`.
 
 ### Consequences
 

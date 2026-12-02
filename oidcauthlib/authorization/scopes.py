@@ -60,6 +60,17 @@ def has_admin_scopes(*, scopes: Iterable[str], required_scopes: Collection[str])
 
 WILDCARD = "*"
 
+# fhir-server treats ``user/`` and ``system/`` (the SMART v2 name for backend services) as
+# interchangeable at the gate. Only these two contexts are aliased, and only when covering a
+# reader scope: administrator scopes stay an exact match, and ``patient/`` is never an alias.
+USER_CONTEXT = "user"
+SYSTEM_CONTEXT = "system"
+
+
+def _canonical_context(*, context: str) -> str:
+    """``system`` read as ``user`` (exact, case-sensitive); every other context unchanged."""
+    return USER_CONTEXT if context == SYSTEM_CONTEXT else context
+
 
 def _split_scope(*, scope: str) -> tuple[str, str, str] | None:
     """``context/resource.action`` as ``(context, resource, action)``; ``None`` for any other shape.
@@ -89,6 +100,11 @@ def scope_covers(*, held: str, required: str) -> bool:
     one: a requirement is meant to name one permission, and ``validate_reader_configuration``
     refuses a wildcard reader scope.
 
+    The contexts ``user`` and ``system`` are interchangeable (fhir-server's scope model), so a held
+    ``system/*.*`` or ``system/chat.read`` covers a required ``user/chat.read`` and a held ``user/*.*``
+    covers a required ``system/chat.read``. Nothing else is aliased, and the match stays exact and
+    case-sensitive (``System/*.*`` covers nothing).
+
     The resource and action are split at the last ``.``, so a resource that contains a dot
     (``user/a.b.read`` is resource ``a.b``) is covered by ``user/*.*`` and ``user/*.read`` but not
     by ``user/a.*`` (resource ``a``). That fails closed.
@@ -103,7 +119,7 @@ def scope_covers(*, held: str, required: str) -> bool:
     if WILDCARD in required_resource or WILDCARD in required_action:
         return False
     return (
-        held_context == required_context
+        _canonical_context(context=held_context) == _canonical_context(context=required_context)
         and held_context != WILDCARD
         and held_resource in (WILDCARD, required_resource)
         and held_action in (WILDCARD, required_action)

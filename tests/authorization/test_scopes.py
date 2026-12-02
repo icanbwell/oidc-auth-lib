@@ -167,6 +167,28 @@ def test_a_one_shot_iterator_requirement_is_read_once_and_never_admits_everyone(
         ("user/*.*\n", "user/chat.read", False),
         ("user/*.*\t", "user/chat.read", False),
         ("access/*.*", "access/x.y", True),
+        # user/ and system/ are interchangeable, in both directions, and nothing else is aliased.
+        ("system/*.*", "user/chat.read", True),
+        ("system/*.read", "user/chat.read", True),
+        ("system/chat.*", "user/chat.read", True),
+        ("system/chat.read", "user/chat.read", True),
+        ("user/*.*", "system/chat.read", True),
+        ("user/chat.read", "system/chat.read", True),
+        ("system/chat.write", "user/chat.read", False),
+        ("system/other.*", "user/chat.read", False),
+        ("System/*.*", "user/chat.read", False),
+        ("user/*.*", "System/chat.read", False),
+        ("system/*.*", "system/chat.read", True),
+        # A required wildcard is still covered only by an equal scope, aliased or not.
+        ("system/*.*", "user/*.read", False),
+        ("user/*.*", "system/*.read", False),
+        # The alias never reaches admin, patient, access or a wildcard context.
+        ("system/*.*", "admin/chat.read", False),
+        ("system/*.*", "patient/chat.read", False),
+        ("system/*.*", "access/x.*", False),
+        ("*/*.*", "system/chat.read", False),
+        ("admin/*.*", "system/chat.read", False),
+        ("patient/*.*", "system/chat.read", False),
     ],
 )
 def test_scope_covers(held: str, required: str, expected: bool) -> None:
@@ -217,7 +239,10 @@ def _oracle_covers(*, held: str, required: str) -> bool:
     held_match, required_match = _SHAPE.fullmatch(held), _SHAPE.fullmatch(required)
     if held_match is None or required_match is None:
         return False
-    if held_match["context"] != required_match["context"] or held_match["context"] == "*":
+    aliased = {"system": "user"}
+    held_context = aliased.get(held_match["context"], held_match["context"])
+    required_context = aliased.get(required_match["context"], required_match["context"])
+    if held_context != required_context or held_match["context"] == "*":
         return False
     if "*" in required_match["resource"] or "*" in required_match["action"]:
         return False
@@ -262,7 +287,7 @@ def test_every_scope_covers_itself(scope: str) -> None:
     assert scope_covers(held=scope, required=scope)
 
 
-@pytest.mark.parametrize("held", ["other/*.*", "admin/*.*", "access/*.*", "system/*.*", "*/*.*", "patient/*.*"])
+@pytest.mark.parametrize("held", ["other/*.*", "admin/*.*", "access/*.*", "*/*.*", "patient/*.*"])
 def test_a_wildcard_from_another_context_never_covers_a_user_scope(held: str) -> None:
     assert not scope_covers(held=held, required="user/chat.read")
 
@@ -384,3 +409,38 @@ def test_scopes_satisfy_is_exported() -> None:
 
     assert authorization.scopes_satisfy is scopes_satisfy
     assert "scopes_satisfy" in authorization.__all__
+
+
+@pytest.mark.parametrize(
+    ("held", "required", "deny", "expected"),
+    [
+        (["system/*.*"], ["user/chat.read"], [], True),
+        (["user/*.*"], ["system/chat.read"], [], True),
+        (["system/*.*"], ["user/chat.read"], ["patient/"], True),
+        (["patient/*.*", "system/*.*"], ["user/chat.read"], ["patient/"], False),
+        (["patient/*.*", "user/*.*", "access/*.*"], ["system/chat.read"], ["patient/"], False),
+        (["system/*.*"], ["admin/chat.read"], [], False),
+    ],
+)
+def test_scopes_satisfy_treats_system_and_user_alike_and_patient_still_denies(
+    held: list[str], required: list[str], deny: list[str], expected: bool
+) -> None:
+    assert scopes_satisfy(held_scopes=held, required_scopes=required, deny_scope_prefixes=deny) is expected
+
+
+@pytest.mark.parametrize(
+    ("held", "required", "expected"),
+    [
+        (["system/*.*"], ["user/chat.read"], True),
+        (["system/chat.read"], ["user/chat.read", "user/other.read"], False),
+        (["system/*.*", "user/other.read"], ["user/chat.read", "user/other.read"], True),
+    ],
+)
+def test_has_reader_scopes_treats_system_as_user(held: list[str], required: list[str], expected: bool) -> None:
+    assert has_reader_scopes(scopes=held, required_scopes=required) is expected
+
+
+@pytest.mark.parametrize("held", [["system/*.*"], ["system/admin.read"], ["system/chat.read"]])
+def test_system_scopes_never_satisfy_an_exact_administrator_requirement(held: list[str]) -> None:
+    assert not has_admin_scopes(scopes=held, required_scopes=["user/*.*"])
+    assert not has_admin_scopes(scopes=held, required_scopes=["admin/*.*"])

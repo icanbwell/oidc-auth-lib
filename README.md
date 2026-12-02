@@ -75,7 +75,7 @@ access = resolve_admin_access(
     admin_scopes=["example/admin"],
     reader_scopes=["example/reader"],
     clients=clients,
-    allow_all_tenants=False,
+    allow_all_tenants=False,  # the default is True; see below
 )
 # access.tier is AdminTier.READER and access.allowed_client_keys == frozenset({"key-1"})
 ```
@@ -88,7 +88,7 @@ access = resolve_admin_access(
   make the slug ambiguous and it selects nothing. The `access/` prefix and the `.*` suffix match exactly and
   case-sensitively, like the FHIR server's own check, so `Access/Tenant.*` selects nothing. The `patient/` deny
   is case-insensitive because it can only deny.
-  `access/*.*` selects every client only when `allow_all_tenants=True`, including a client whose own slug is
+  `access/*.*` selects every client unless `allow_all_tenants=False` is passed (the default is `True`, as in the FHIR server), including a client whose own slug is
   ambiguous. An ambiguous slug is logged by slug only, through the standard `logging` module (the package
   configures no logger of its own).
 - **Reader scope wildcards (BAI-2105):** a held scope covers a required reader scope when the context
@@ -106,6 +106,16 @@ access = resolve_admin_access(
   Administrator scopes stay an exact match. The `patient/` deny still applies first. `scope_covers` and
   `has_reader_scopes` live in `oidcauthlib.authorization.scopes`; `scopes_satisfy` (every required scope
   covered, optional deny prefixes such as `patient/`; an empty requirement, or a blank entry in the requirement or deny list, is False; a bare string argument raises `TypeError`) is also exported from `oidcauthlib.authorization`.
+- **`system/` alias and all-tenants default (BAI-2168):** following the FHIR server's scope model
+  ([ADR 0001](adrs/0001-authorization-tiers-from-scopes.md), amendment BAI-2168), `user/` and `system/` are
+  interchangeable when covering a reader scope: a held `system/*.*` satisfies a required `user/chat.read` and a held
+  `user/*.*` satisfies a required `system/chat.read`. Administrator scopes stay exact and `patient/` still denies
+  first. `validate_reader_configuration` accepts an exact `system/chat.read` reader scope and refuses any wildcard,
+  `system/*.*` included. `allow_all_tenants` now defaults to `True`.
+  **Risk:** a holder of a reader scope (a `user/` or `system/` wildcard, or the exact scope) plus `access/*.*` is an
+  all-tenant reader in any service that does not pass `allow_all_tenants=False`. A service that passes `False` keeps
+  its narrower behavior until it changes that setting; changing it is what widens that service. Minor release: a
+  caller that passes `allow_all_tenants` explicitly is unaffected.
 - **Blank scopes:** an admin or reader scope list that is empty, or has a blank entry, admits nobody, and
   `validate_reader_configuration` refuses a blank or padded entry in either list.
 - **Auditing:** the all-tenants grant logs one info line with the client count, never a slug or key. The package

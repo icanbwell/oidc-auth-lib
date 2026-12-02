@@ -25,6 +25,12 @@ def _is_ordinary_caller_scope(scope: str) -> bool:
     return normalized in GENERIC_SCOPES or normalized.startswith(ACCESS_SCOPE_PREFIX)
 
 
+def _aliased(*, scope: str) -> str:
+    """The normalized scope with a leading ``system/`` read as ``user/``."""
+    normalized = normalize_scope(scope=scope)
+    return "user/" + normalized.removeprefix("system/") if normalized.startswith("system/") else normalized
+
+
 class ReaderConfigurationError(ValueError):
     """The reader-tier configuration is unsafe to apply."""
 
@@ -40,7 +46,9 @@ def validate_reader_configuration(
     A blank, non-printing or padded entry in either scope list is always refused, because
     scopes match exactly and a blank requirement is satisfiable by a blank held scope. An
     administrator requirement made only of generic or ``access/`` scopes is always refused too. The
-    remaining checks are skipped when no reader scopes are set.
+    remaining checks are skipped when no reader scopes are set. A ``system/`` reader scope is
+    accepted only in its exact form (``system/chat.read``), which ``user/`` and ``system/``
+    holders both satisfy; ``system/*.*`` and any other wildcard are refused.
 
     Args:
         reader_scopes: the scopes that together grant the reader tier.
@@ -84,10 +92,13 @@ def validate_reader_configuration(
         raise ReaderConfigurationError(
             f"a client name contains '{WILDCARD_SLUG}', which collides with the wildcard slug"
         )
-    admin_normalized = {normalize_scope(scope=scope) for scope in admins}
+    # ``system/`` and ``user/`` are interchangeable when covering a reader scope, so an overlap is
+    # judged on the aliased form. An exact ``system/<resource>.<action>`` reader scope is accepted:
+    # it names one permission, held by user/ and system/ callers alike. A wildcard one is refused below.
+    admin_normalized = {_aliased(scope=scope) for scope in admins}
     for scope in readers:
         normalized = normalize_scope(scope=scope)
-        if normalized in admin_normalized:
+        if _aliased(scope=scope) in admin_normalized:
             raise ReaderConfigurationError("a reader scope overlaps an administrator scope")
         if normalized.startswith(ACCESS_SCOPE_PREFIX) or normalized.startswith(PATIENT_SCOPE_PREFIX):
             raise ReaderConfigurationError(
