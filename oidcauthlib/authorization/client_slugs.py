@@ -1,6 +1,6 @@
-"""Which client keys an ``access/<slug>.*`` scope selects.
+"""Which client keys an ``access/<slug>.*`` or ``access/<slug>.read`` scope selects.
 
-A slug is the text between ``access/`` and the trailing ``.*`` of the scope. The
+A slug is the text between ``access/`` and the trailing ``.*`` or ``.read`` of the scope. The
 prefix and suffix match exactly and case-sensitively, like the FHIR server's own
 ``access/`` check. The slug selects the client whose name, stripped and with ASCII
 letters lowercased, equals the slug stripped and lowercased the same way; other
@@ -19,8 +19,9 @@ from types import MappingProxyType
 logger = logging.getLogger(__name__)
 
 ACCESS_SCOPE_PREFIX = "access/"
-ACCESS_SCOPE_SUFFIX = ".*"
-# ``access/*.*``: every client in the mapping, honored only when a caller opts in.
+# The v1 suffixes that grant read. The reader tier is read-only, so ``.write`` and the others are not accepted.
+ACCESS_SCOPE_SUFFIXES = (".*", ".read")
+# ``access/*.*`` and ``access/*.read``: every client in the mapping, unless a caller opts out.
 WILDCARD_SLUG = "*"
 
 
@@ -38,34 +39,38 @@ def normalize_slug(*, slug: str) -> str:
 
 
 def slug_from_access_scope(*, scope: str) -> str | None:
-    """The slug of an ``access/<slug>.*`` scope, normalized; ``None`` for any other scope.
+    """The slug of an ``access/<slug>.*`` or ``access/<slug>.read`` scope, normalized; ``None`` for any other scope.
 
-    The ``access/`` prefix and the ``.*`` suffix match exactly and case-sensitively, so
-    ``Access/Tenant.*`` and ``ACCESS/TENANT.*`` give ``None``, as they select nothing on the
-    FHIR server. The slug is normalized with ``normalize_slug``: ``access/Tenant.*`` gives
-    ``tenant`` and ``access/*.*`` gives ``*``. The suffix must be exactly ``.*``:
-    ``access/demo.read``, ``access/*.read``, ``access/demo`` and an empty slug
-    (``access/.*``) all give ``None``. The scope is not stripped: a padded scope gives
-    ``None``, because the reader and administrator requirements match exactly and a held
-    scope must not grant more than the server would.
+    This follows the FHIR server's v1 suffix handling for ``access/`` scopes (``access/<code>.read`` grants
+    tenant ``<code>`` for reads, ``access/*.read`` is the wildcard code), restricted to the read-capable
+    suffixes because the reader tier is read-only. The suffix must be exactly ``.*`` or ``.read``.
+    ``.write``, SMART v2 letter suffixes (``.rs``), a missing suffix (``access/demo``) and an empty slug
+    (``access/.*``) all give ``None``.
+
+    The ``access/`` prefix and the suffix match exactly and case-sensitively, so ``Access/Tenant.*``,
+    ``ACCESS/TENANT.*`` and ``access/Tenant.Read`` give ``None``. The slug is normalized with
+    ``normalize_slug``: ``access/Tenant.*`` and ``access/Tenant.read`` give ``tenant``, and ``access/*.*``
+    and ``access/*.read`` give ``*``. The scope is not stripped: a padded scope gives ``None``, because the
+    reader and administrator requirements match exactly and a held scope must not grant more than the
+    server would.
 
     Args:
         scope: any scope string.
     """
     if not scope.startswith(ACCESS_SCOPE_PREFIX):
         return None
-    if not scope.endswith(ACCESS_SCOPE_SUFFIX):
-        return None
     body = scope[len(ACCESS_SCOPE_PREFIX) :]
-    slug = normalize_slug(slug=body[: -len(ACCESS_SCOPE_SUFFIX)])
-    return slug or None
+    for suffix in ACCESS_SCOPE_SUFFIXES:
+        if body.endswith(suffix):
+            return normalize_slug(slug=body[: -len(suffix)]) or None
+    return None
 
 
 @dataclass(frozen=True)
 class ClientSlugResolver:
     """Slug to its one client key, and every eligible client key.
 
-    ``all_keys`` is what ``access/*.*`` selects when a caller opts in. It holds every
+    ``all_keys`` is what the wildcard slug (``access/*.*`` or ``access/*.read``) selects unless a caller opts out. It holds every
     eligible client's key, including the keys of clients whose slug is ambiguous (which
     ``keys_for`` refuses one by one). Client keys identify tenants, so both fields stay
     out of ``repr``.

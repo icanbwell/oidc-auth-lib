@@ -63,7 +63,17 @@ def _resolve(
             frozenset({"synthetic-key-1", "synthetic-key-2"}),
             None,
         ),
-        (["example/reader", "access/syntheticone.read"], False, None, frozenset(), DenialReason.NO_ACCESS_SCOPE),
+        (
+            ["example/reader", "access/syntheticone.read"],
+            False,
+            AdminTier.READER,
+            frozenset({"synthetic-key-1"}),
+            None,
+        ),
+        (["example/reader", "access/*.read"], True, AdminTier.READER, CLIENTS.all_keys, None),
+        (["example/reader", "access/*.read"], False, None, frozenset(), DenialReason.UNMAPPED_ACCESS_SCOPE),
+        (["example/reader", "access/syntheticone.write"], False, None, frozenset(), DenialReason.NO_ACCESS_SCOPE),
+        (["example/reader", "access/syntheticone.rs"], False, None, frozenset(), DenialReason.NO_ACCESS_SCOPE),
         ([], False, None, frozenset(), DenialReason.NOT_A_READER),
     ],
 )

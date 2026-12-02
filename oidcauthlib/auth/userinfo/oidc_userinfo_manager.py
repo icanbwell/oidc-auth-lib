@@ -51,7 +51,8 @@ class OidcUserInfoManager:
     - The userinfo endpoint is discovered through ``WellKnownConfigurationManager``.
     - Scopes are derived the way fhir-server-ui's ``jwtParser`` does: the ``scope`` claim (plus ``scp``,
       which Okta uses), the claims named in ``scope_claims``, and each claim named in ``group_claims``
-      with its values taken whole as scopes. Commas are treated as separators, the result is
+      with its values taken whole as scopes. Scopes are separated by the space character only (RFC 6749, as in the
+      FHIR server); commas, tabs and newlines do not separate, the result is
       de-duplicated, and ``scope_remove_prefixes`` are stripped (first match wins). No claim is read by
       default beyond ``scope``/``scp``: group and extra scope claims are configuration.
     - The result is the union of the scopes derived from the token's own claims and from the userinfo
@@ -310,11 +311,15 @@ class OidcUserInfoManager:
 
     @staticmethod
     def _claim_values(*, value: Any) -> list[str]:
-        """String or list claim value as separate tokens; commas separate like spaces (as in jwtParser)."""
+        """String or list claim value as separate scopes, split on the space character only (RFC 6749).
+
+        Like the FHIR server, commas, tabs and newlines are not separators; empty pieces are dropped. Non-string
+        list items are ignored. This can only narrow the scopes a caller holds.
+        """
         if isinstance(value, str):
-            return value.replace(",", " ").split()
+            return [piece for piece in value.split(" ") if piece]
         if isinstance(value, list):
-            return [token for item in value if isinstance(item, str) for token in item.replace(",", " ").split()]
+            return [piece for item in value if isinstance(item, str) for piece in item.split(" ") if piece]
         return []
 
     def _strip_prefix(self, *, scope: str) -> str:

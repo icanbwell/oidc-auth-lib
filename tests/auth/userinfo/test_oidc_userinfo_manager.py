@@ -125,14 +125,46 @@ class TestBuildScopes:
         )
         assert scopes == ["a/*.*", "b/*.write", "openid"]
 
-    def test_commas_separate_like_spaces(self) -> None:
-        assert _Fixture().manager().build_scopes(claims={"scope": "a,b c", "scp": ["d,e"]}) == [
-            "a",
-            "b",
-            "c",
-            "d",
-            "e",
-        ]
+    @pytest.mark.parametrize(
+        ("claims", "expected"),
+        [
+            ({"scope": "a b"}, ["a", "b"]),
+            ({"scope": "a,b"}, ["a,b"]),
+            ({"scope": "a, b"}, ["a,", "b"]),
+            ({"scope": "  a   b  "}, ["a", "b"]),
+            ({"scope": ""}, []),
+            ({"scope": "   "}, []),
+            ({"scope": "a\tb"}, ["a\tb"]),
+            ({"scope": "a\nb c"}, ["a\nb", "c"]),
+            ({"scp": ["d,e", "f g", " h "]}, ["d,e", "f", "g", "h"]),
+            ({"scp": ["a", 1, None, {"x": 1}, ["y"], "b"]}, ["a", "b"]),
+            ({"scope": "a b", "scp": ["b c"]}, ["a", "b", "c"]),
+        ],
+    )
+    def test_scopes_are_separated_by_the_space_character_only(
+        self, claims: dict[str, Any], expected: list[str]
+    ) -> None:
+        manager = _Fixture().manager()
+
+        scopes = manager.build_scopes(claims=claims)
+
+        assert scopes == expected
+
+    @pytest.mark.parametrize(
+        "claims",
+        [
+            {"custom:scope": "x,y z"},
+            {"groups": ["x,y", "z"]},
+        ],
+    )
+    def test_configured_scope_and_group_claims_do_not_split_on_commas(self, claims: dict[str, Any]) -> None:
+        manager = _Fixture().manager(scope_claims=["custom:scope"], group_claims=["groups"])
+
+        scopes = manager.build_scopes(claims=claims)
+
+        assert "x,y" in scopes
+        assert "x" not in scopes
+        assert "z" in scopes
 
     def test_group_claims_are_taken_whole_by_default(self) -> None:
         manager = _Fixture().manager(group_claims=["groups"])

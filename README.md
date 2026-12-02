@@ -45,7 +45,7 @@ scopes = await manager.get_scopes_from_user_info_async(access_token=token)
 ## Administrator and tenant-reader tiers (`oidcauthlib.authorization`)
 
 Pure helpers that turn a caller's merged scopes (for example the result of `OidcUserInfoManager`) into a
-tier: `admin` (unrestricted), `reader` (limited to the client keys its `access/<slug>.*` scopes select), or
+tier: `admin` (unrestricted), `reader` (limited to the client keys its `access/<slug>.*` or `access/<slug>.read` scopes select), or
 denied. The subpackage reads no environment variable, does no file or network I/O (its only side effect is a standard `logging` warning with a slug or a count) and imports nothing else from
 `oidcauthlib`; the caller verifies the token, looks up the user and passes the configuration in. The
 `access/<slug>.*` and `patient/` scope convention is the FHIR server's, described in its
@@ -81,14 +81,14 @@ access = resolve_admin_access(
 ```
 
 - **Order:** any `patient/` scope (trimmed, case-insensitive) denies first; then holding every admin scope
-  gives `admin`; then every reader scope plus at least one `access/<slug>.*` that selects a client gives
+  gives `admin`; then every reader scope plus at least one `access/<slug>.*` or `access/<slug>.read` that selects a client gives
   `reader`; anything else is denied with a `DenialReason`. An empty admin or reader requirement admits nobody.
-- **Slugs:** `access/<slug>.*` selects the client whose name, stripped and with ASCII letters lowercased,
+- **Slugs:** `access/<slug>.*` or `access/<slug>.read` selects the client whose name, stripped and with ASCII letters lowercased,
   equals the slug treated the same way; other characters are never folded. Two names that lowercase alike
-  make the slug ambiguous and it selects nothing. The `access/` prefix and the `.*` suffix match exactly and
+  make the slug ambiguous and it selects nothing. The `access/` prefix and the suffix (exactly `.*` or `.read`; `.write`, SMART v2 letter suffixes and no suffix select nothing) match exactly and
   case-sensitively, like the FHIR server's own check, so `Access/Tenant.*` selects nothing. The `patient/` deny
   is case-insensitive because it can only deny.
-  `access/*.*` selects every client unless `allow_all_tenants=False` is passed (the default is `True`, as in the FHIR server), including a client whose own slug is
+  `access/*.*` and `access/*.read` select every client unless `allow_all_tenants=False` is passed (the default is `True`, as in the FHIR server), including a client whose own slug is
   ambiguous. An ambiguous slug is logged by slug only, through the standard `logging` module (the package
   configures no logger of its own).
 - **Reader scope wildcards (BAI-2105):** a held scope covers a required reader scope when the context
@@ -116,6 +116,15 @@ access = resolve_admin_access(
   all-tenant reader in any service that does not pass `allow_all_tenants=False`. A service that passes `False` keeps
   its narrower behavior until it changes that setting; changing it is what widens that service. Minor release: a
   caller that passes `allow_all_tenants` explicitly is unaffected.
+- **Scope parsing and read-capable `access/` scopes (BAI-2168):** `OidcUserInfoManager` splits claim values on the
+  space character only (RFC 6749, as the FHIR server does); a comma, tab or newline does not separate scopes, so
+  `a,b` is one scope. This narrows what is parsed. An `access/<slug>.read` scope now selects a tenant like
+  `access/<slug>.*`, which widens the reader tier to read-only tenant scopes. Both are Minor release items.
+- **Deliberate differences from the FHIR server:** userinfo scopes are merged with the token's own scopes (the server
+  queries userinfo only when the token has no scope); the administrator tier is a configured exact all-of match with
+  unrestricted access, unlike the server's `admin/` namespace; a `patient/` scope denies both tiers; SMART v2 CRUDS
+  suffixes are not recognised; a scope's resource and action are split at the last `.`, not the first. Details in
+  [ADR 0001](adrs/0001-authorization-tiers-from-scopes.md).
 - **Blank scopes:** an admin or reader scope list that is empty, or has a blank entry, admits nobody, and
   `validate_reader_configuration` refuses a blank or padded entry in either list.
 - **Auditing:** the all-tenants grant logs one info line with the client count, never a slug or key. The package

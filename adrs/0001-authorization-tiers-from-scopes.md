@@ -78,11 +78,39 @@ Option 2. `resolve_admin_access` takes scopes, the all-of administrator and read
     `system/*.*`. A reader scope that overlaps an administrator scope through the alias is refused.
   - `allow_all_tenants` defaults to `True`: `access/*.*` selects every client in the resolver. The keyword stays; the
     library reads no environment variable, so there is no env wiring to change. Passing `False` keeps the old behavior.
-  - Not adopted: action-suffix handling for `access/` scopes.
+  - Read-capable `access/` scopes select tenants: a slug is selected by an `access/` scope whose suffix is exactly
+    `.*` or exactly `.read`, the v1 suffixes that grant read (the FHIR server: `readme/security.md` section 5,
+    `docs/resource-authorization.md` section 7, `src/operations/security/scopesManager.js`). `access/*.read` and
+    `access/*.*` both give the wildcard slug `*` and follow the same `allow_all_tenants` handling. `.write`, SMART v2
+    letter suffixes, an empty slug, a missing suffix, wrong case and padded scopes still select nothing. The reader
+    tier is read-only, so the other suffixes are deliberately not accepted. `validate_reader_configuration` still
+    refuses any `access/` reader or administrator scope.
+  - Scopes are separated by the space character only: `OidcUserInfoManager` no longer splits claim values on commas
+    or on other whitespace (RFC 6749; the FHIR server splits on single spaces). A value such as `a,b` stays one
+    scope. Tabs and newlines are not separators, to match the FHIR server; empty pieces are dropped. This applies to
+    the `scope`, `scp`, configured scope claims and group claims.
+  - Direction of the two behavior changes: read-capable `access/` scopes widen the reader tier to read-only tenant
+    scopes; space-only splitting narrows what is parsed (fails closed: it can only reduce the scopes a caller holds).
+    Both are Minor release items.
 - Risk, stated plainly: any holder of a reader scope (a `user/` or `system/` wildcard or the exact scope) plus
   `access/*.*` becomes an all-tenant reader in a service that does not pass `allow_all_tenants=False`. A service that
   passes `False` is unaffected until it changes that setting; changing it is what widens that service. Before a
   service stops passing `False`, check which callers hold both a reader scope and `access/*.*`.
+
+#### Differences from the FHIR server that are deliberate
+
+1. Userinfo scopes are merged with the token's own scopes. The FHIR server queries userinfo only when the token has
+   no scope and then replaces it. This library merges both because some providers put the authorizing scopes only on
+   the userinfo response.
+2. The administrator tier is a configured exact all-of match and grants unrestricted access across clients. The FHIR
+   server's `admin/` namespace gates admin routes and debug options and does not bypass tenant filtering; that
+   bypass is the `access/*` wildcard (`docs/resource-authorization.md` section 7).
+3. A `patient/` scope denies the administrator and reader tiers outright. The FHIR server applies patient scopes to
+   patient resources and ignores user and access scopes there.
+4. SMART v2 CRUDS suffixes (`.rs`, `.cru`) are not recognised. The FHIR server parses them only behind a feature
+   flag.
+5. The resource and action of a scope are split at the last `.`; the FHIR server splits at the first `.`. Both fail
+   closed for dotted resource names.
 
 ### Consequences
 

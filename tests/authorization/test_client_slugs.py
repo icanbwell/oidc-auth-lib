@@ -19,6 +19,20 @@ from oidcauthlib.authorization.client_slugs import (
         ("Access/Tenant.*", None),
         ("ACCESS/TENANT.*", None),
         ("access/Tenant.Read", None),
+        ("access/tenant.read", "tenant"),
+        ("access/Tenant.read", "tenant"),
+        ("access/*.read", "*"),
+        ("access/a.b.read", "a.b"),
+        ("access/tenant.write", None),
+        ("access/tenant.rs", None),
+        ("access/tenant.r", None),
+        ("access/tenant.cruds", None),
+        ("access/.read", None),
+        ("access/ .read", None),
+        (" access/tenant.read", None),
+        ("access/tenant.read ", None),
+        ("access/tenant.READ", None),
+        ("Access/tenant.read", None),
         ("access/Stra\u00dfe.*", "stra\u00dfe"),
         ("access/\u212a.*", "\u212a"),
         (" access/tenant.* ", None),
@@ -30,8 +44,6 @@ from oidcauthlib.authorization.client_slugs import (
         ("access/ .*", None),
         ("user/patient/x", None),
         ("xaccess/tenant.*", None),
-        ("access/demo.read", None),
-        ("access/*.read", None),
         ("access/demo", None),
         ("access/*", None),
         ("", None),
@@ -146,7 +158,9 @@ def test_no_warning_when_every_key_is_a_string(caplog: pytest.LogCaptureFixture)
     assert caplog.records == []
 
 
-@pytest.mark.parametrize("scope", ["access/two.*", "access/Two.*", "access/TWO.*"])
+@pytest.mark.parametrize(
+    "scope", ["access/two.*", "access/Two.*", "access/TWO.*", "access/two.read", "access/TWO.read"]
+)
 def test_an_access_scope_selects_its_client_whatever_the_case_of_the_slug(scope: str) -> None:
     resolver = ClientSlugResolver.from_client_keys(clients={"Two": "synthetic-key-2"})
 
@@ -164,7 +178,7 @@ def test_two_aliases_for_one_key_each_select_that_key() -> None:
     assert resolver.all_keys == frozenset({"synthetic-key-1"})
 
 
-@pytest.mark.parametrize("scope", ["Access/Two.*", "ACCESS/TWO.*", "access/Two.Read"])
+@pytest.mark.parametrize("scope", ["Access/Two.*", "ACCESS/TWO.*", "access/Two.Read", "Access/Two.read"])
 def test_a_scope_with_a_different_prefix_or_suffix_case_selects_no_client(scope: str) -> None:
     assert slug_from_access_scope(scope=scope) is None
 
