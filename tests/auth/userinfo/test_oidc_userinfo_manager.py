@@ -174,6 +174,30 @@ class TestBuildScopes:
             "solo",
         ]
 
+    @pytest.mark.parametrize(
+        "claims, expected",
+        [
+            ({"groups": ["Support user/chat.read"]}, ["Support user/chat.read"]),
+            ({"groups": ["Support  user/chat.read", "x\ty"]}, ["Support  user/chat.read", "x\ty"]),
+            ({"groups": ["admins", "  ", ""]}, ["admins"]),
+            ({"groups": "   "}, []),
+            ({"groups": 7}, []),
+        ],
+    )
+    def test_a_group_name_with_spaces_is_one_scope_and_never_grants_the_scope_inside_it(
+        self, claims: dict[str, Any], expected: list[str]
+    ) -> None:
+        manager = _Fixture().manager(group_claims=["groups"])
+
+        assert manager.build_scopes(claims=claims) == expected
+
+    def test_a_scope_claim_still_splits_on_spaces_while_a_group_claim_does_not(self) -> None:
+        manager = _Fixture().manager(scope_claims=["custom:scope"], group_claims=["groups"])
+
+        scopes = manager.build_scopes(claims={"custom:scope": "a b", "groups": ["c d"]})
+
+        assert scopes == ["a", "b", "c d"]
+
     def test_scp_as_string(self) -> None:
         assert _Fixture().manager().build_scopes(claims={"scp": "one two"}) == [
             "one",

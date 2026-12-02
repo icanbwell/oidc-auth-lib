@@ -305,7 +305,7 @@ class OidcUserInfoManager:
             scopes.extend(self._claim_values(value=claims.get(claim_name)))
 
         for claim_name in self._group_claims:
-            scopes.extend(self._claim_values(value=claims.get(claim_name)))
+            scopes.extend(self._group_values(value=claims.get(claim_name)))
 
         scopes = list(dict.fromkeys(scopes))
         if self._scope_remove_prefixes:
@@ -325,6 +325,20 @@ class OidcUserInfoManager:
         if isinstance(value, list):
             return [piece for item in value if isinstance(item, str) for piece in item.split(" ") if piece]
         return []
+
+    @staticmethod
+    def _group_values(*, value: Any) -> list[str]:
+        """A group claim as scopes: a string is a space-separated list, each non-blank list item is one scope.
+
+        A list item is one group name, not a list of scopes: splitting it on spaces would let a group named
+        ``Support user/chat.read`` grant ``user/chat.read``. A name that contains a space therefore stays one
+        scope that no exact or wildcard requirement matches, while the ``patient/`` deny still looks inside it.
+        A claim given as one string has no item boundaries, so it is split on the space character like ``scope``.
+        Non-string and blank entries are ignored.
+        """
+        if isinstance(value, list):
+            return [item for item in value if isinstance(item, str) and item.strip()]
+        return OidcUserInfoManager._claim_values(value=value)
 
     def _strip_prefix(self, *, scope: str) -> str:
         for prefix in self._scope_remove_prefixes:
