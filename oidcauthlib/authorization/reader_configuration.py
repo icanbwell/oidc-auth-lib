@@ -11,7 +11,13 @@ from oidcauthlib.authorization.client_keys import (
     parse_client_keys_strict,
 )
 from oidcauthlib.authorization.client_slugs import ACCESS_SCOPE_PREFIX, WILDCARD_SLUG
-from oidcauthlib.authorization.scopes import PATIENT_SCOPE_PREFIX, has_blank_scope, normalize_scope
+from oidcauthlib.authorization.scopes import (
+    PATIENT_SCOPE_PREFIX,
+    canonical_context,
+    has_blank_scope,
+    normalize_scope,
+    split_scope,
+)
 
 # Scopes every token carries; as a reader requirement they would admit everyone.
 GENERIC_SCOPES = frozenset({"openid", "profile", "email", "address", "phone", "offline_access", "groups"})
@@ -23,6 +29,20 @@ def _is_ordinary_caller_scope(scope: str) -> bool:
     """True for a generic scope or an ``access/`` scope: both are carried by ordinary tenant callers."""
     normalized = normalize_scope(scope=scope)
     return normalized in GENERIC_SCOPES or normalized.startswith(ACCESS_SCOPE_PREFIX)
+
+
+def _aliased(*, scope: str) -> str:
+    """The scope with its context read as ``scope_covers`` reads it: an exact, lowercase ``system`` is ``user``.
+
+    Only a ``context/resource.action`` scope is aliased, and nothing is trimmed or case-folded, so a dotless
+    ``system/admin`` or a ``System/chat.read`` is returned unchanged. That keeps the overlap check from refusing
+    a configuration whose scopes can never cover each other at runtime.
+    """
+    parts = split_scope(scope=scope)
+    if parts is None:
+        return scope
+    context, resource, action = parts
+    return f"{canonical_context(context=context)}/{resource}.{action}"
 
 
 class ReaderConfigurationError(ValueError):
@@ -40,7 +60,9 @@ def validate_reader_configuration(
     A blank, non-printing or padded entry in either scope list is always refused, because
     scopes match exactly and a blank requirement is satisfiable by a blank held scope. An
     administrator requirement made only of generic or ``access/`` scopes is always refused too. The
-    remaining checks are skipped when no reader scopes are set.
+    remaining checks are skipped when no reader scopes are set. A ``system/`` reader scope is
+    accepted only in its exact form (``system/chat.read``), which ``user/`` and ``system/``
+    holders both satisfy; ``system/*.*`` and any other wildcard are refused.
 
     Args:
         reader_scopes: the scopes that together grant the reader tier.
@@ -84,10 +106,14 @@ def validate_reader_configuration(
         raise ReaderConfigurationError(
             f"a client name contains '{WILDCARD_SLUG}', which collides with the wildcard slug"
         )
+    # ``system/`` and ``user/`` are interchangeable when covering a reader scope, so an overlap is
+    # judged on the aliased form. An exact ``system/<resource>.<action>`` reader scope is accepted:
+    # it names one permission, held by user/ and system/ callers alike. A wildcard one is refused below.
     admin_normalized = {normalize_scope(scope=scope) for scope in admins}
+    admin_aliased = {normalize_scope(scope=_aliased(scope=scope)) for scope in admins}
     for scope in readers:
         normalized = normalize_scope(scope=scope)
-        if normalized in admin_normalized:
+        if normalized in admin_normalized or normalize_scope(scope=_aliased(scope=scope)) in admin_aliased:
             raise ReaderConfigurationError("a reader scope overlaps an administrator scope")
         if normalized.startswith(ACCESS_SCOPE_PREFIX) or normalized.startswith(PATIENT_SCOPE_PREFIX):
             raise ReaderConfigurationError(

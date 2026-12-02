@@ -1,7 +1,7 @@
 # 0001. Administrator and tenant-reader tiers from OAuth scopes
 
-- Status: proposed. No Tech Design Review is required, decided by Imran Qureshi (BAI-1945). Scope: this package moves scope-to-tier logic that services already run into one shared, tested place. It adds no service, datastore, event, FHIR resource usage or client-facing API, and it changes no existing behavior, with one exception: the BAI-2105 amendment below changes reader-tier outcomes (a held `user/*.*`, `user/*.read` or `user/chat.*` now satisfies a required `user/chat.read`, and any reader scope containing `*` is refused at startup). That amendment is an owner decision (Imran Qureshi, 2026-12-01). The owner's position is that it is not a new pattern: the FHIR server already treats `user/*.*` and `user/*.read` as covering scopes (security guide section 5.1, implemented in `evaluateResourceTypeScopeMatch` in `src/operations/security/scopesValidator.js`), so a Tech Design Review for a pattern new to the org does not apply. No design review and no EA waiver is recorded for the amendment, and none is claimed. No EA review was held and no EA approval is claimed. A change beyond that scope needs its own review. The scope convention it builds on is documented in the [FHIR server security guide](https://github.com/icanbwell/fhir-server/blob/main/readme/security.md), section 5.
-- Ticket: BAI-1945
+- Status: proposed. No Tech Design Review is required, decided by Imran Qureshi (BAI-1945). Scope: this package moves scope-to-tier logic that services already run into one shared, tested place. It adds no service, datastore, event, FHIR resource usage or client-facing API, and it changes no existing behavior, with two exceptions. The BAI-2105 amendment below changes reader-tier outcomes (a held `user/*.*`, `user/*.read` or `user/chat.*` now satisfies a required `user/chat.read`, and any reader scope containing `*` is refused at startup). The BAI-2168 amendment below changes behavior too: `allow_all_tenants` defaults to `True`; `user/` and `system/` are interchangeable for reader scopes; `access/<slug>.read` selects tenants like `access/<slug>.*`; slugs with padding or non-printing characters select nothing; `OidcUserInfoManager` splits scope claims on the space character only (and its cache version moves to 2); and the `patient/` deny also looks inside whitespace- and comma-separated pieces. The BAI-2105 amendment is an owner decision (Imran Qureshi, 2026-12-01); the BAI-2168 amendment is an owner decision recorded below. The owner's position is that it is not a new pattern: the FHIR server already treats `user/*.*` and `user/*.read` as covering scopes (security guide section 5.1, implemented in `evaluateResourceTypeScopeMatch` in `src/operations/security/scopesValidator.js`), so a Tech Design Review for a pattern new to the org does not apply. No design review and no EA waiver is recorded for either amendment, and none is claimed. No EA review was held and no EA approval is claimed. A change beyond that scope needs its own review. The scope convention it builds on is documented in the [FHIR server security guide](https://github.com/icanbwell/fhir-server/blob/main/readme/security.md), section 5.
+- Ticket: BAI-1945. Amendment BAI-2168 (fhir-server scope pattern: `system/` alias, `access/*.*` all tenants by default): owner decision, Imran Qureshi, 2026-12-02. The owner decided that no Tech Design Review is needed for it, because the FHIR server already implements this scope behavior; no EA waiver is recorded for it, and none is claimed.
 
 ## Context and problem statement
 
@@ -37,10 +37,10 @@ Option 2. `resolve_admin_access` takes scopes, the all-of administrator and read
 - `allowed_client_keys` is `None` only for `admin`; a denied caller carries `frozenset()`. `AdminAccess` enforces
   this on construction.
 - An empty requirement list, or one with a blank entry, admits nobody.
-- `access/*.*` selects every client only when the caller sets `allow_all_tenants`.
+- `access/*.*` selects every client unless the caller passes `allow_all_tenants=False` (default `True` since BAI-2168; it was a required keyword and only `True` selected every client).
 - The `access/` prefix and `.*` suffix match exactly and case-sensitively, as the FHIR server's `access/` check does,
   so this package never grants more than the server would. Only the `patient/` deny is case-insensitive, because it
-  can only deny. A slug matches a client name with ASCII letters lowercased and no other folding.
+  can only deny, and it is broader than grant parsing (see the BAI-2168 amendment). A slug matches a client name with ASCII letters lowercased and no other folding.
 - Reader scopes are matched with a covering rule, not an exact subset (amendment, BAI-2105, decided by Imran
   Qureshi): a held scope covers a required one when the context is equal and the resource and the action each
   equal the required one or are `*`, so `user/*.*` and `user/*.read` satisfy `user/chat.read`, as in the FHIR scope
@@ -59,6 +59,78 @@ Option 2. `resolve_admin_access` takes scopes, the all-of administrator and read
   covers those clients, because it means every client in the mapping.
 - Two parsers read the client-key mapping. The lenient one keeps the behavior existing services rely on; the
   strict one is for `validate_reader_configuration`, which a service calls once at startup.
+
+### Amendment BAI-2168: follow fhir-server's scope pattern
+
+- Decision owner: Imran Qureshi, 2026-12-02. Reference: the FHIR server security guide (`readme/security.md`,
+  section 5) and `src/operations/security/scopesManager.js`. The owner decided that no Tech Design Review is needed, because the FHIR server already implements this scope behavior (including the wildcard access code); no EA waiver is recorded.
+- Options considered:
+  1. The full pattern (chosen). Consequence: the library matches the FHIR server, so one token behaves the same at
+     both gates. A service that omits `allow_all_tenants` gets all-tenant reader access for `access/*.*` and
+     `access/*.read`, and `system/` holders pass the reader gate; each service must pass `allow_all_tenants=False`
+     to stay narrow.
+  2. The `system/` alias only, keeping `access/*.*` opt-in. Consequence: a caller that omits the keyword stays
+     narrow, but the library differs from the FHIR server on the wildcard access code, and every service that wants
+     the server's behavior must opt in and carry that decision in its own config.
+  3. Document the difference and change nothing. Consequence: no behavior change and no consumer impact, but
+     backend-services tokens (`system/`) and wildcard access scopes keep being refused here while the FHIR server
+     accepts them, so services work around the gap locally.
+- What changed:
+  - `user/` and `system/` (the SMART v2 name for backend services) are interchangeable when a held scope covers a
+    reader scope, in both directions: held `system/*.*` or `system/chat.read` satisfies required `user/chat.read`, and
+    held `user/*.*` satisfies required `system/chat.read`. Only those two contexts, case-sensitive; every other rule of
+    `scope_covers` is unchanged (`*` is never a context, a required wildcard is covered only by an equal scope).
+  - Administrator scopes stay an exact match, with no alias and no wildcard. The `patient/` deny still wins first,
+    over `user/`, `system/`, `access/` and administrator scopes.
+  - `validate_reader_configuration` accepts an exact `system/<resource>.<action>` reader scope (the same one permission
+    `user/` and `system/` holders both satisfy) and still refuses any reader scope containing `*`, including
+    `system/*.*`. A reader scope that overlaps an administrator scope through the alias is refused.
+  - `allow_all_tenants` defaults to `True`: `access/*.*` selects every client in the resolver. The keyword stays; the
+    library reads no environment variable, so there is no env wiring to change. Passing `False` keeps the old behavior.
+  - Read-capable `access/` scopes select tenants: a slug is selected by an `access/` scope whose suffix is exactly
+    `.*` or exactly `.read`, the v1 suffixes that grant read (the FHIR server: `readme/security.md` section 5,
+    `docs/resource-authorization.md` section 7, `src/operations/security/scopesManager.js`). `access/*.read` and
+    `access/*.*` both give the wildcard slug `*` and follow the same `allow_all_tenants` handling. `.write`, SMART v2
+    letter suffixes, an empty slug, a missing suffix, wrong case and padded scopes still select nothing. The reader
+    tier is read-only, so the other suffixes are deliberately not accepted. `validate_reader_configuration` still
+    refuses any `access/` reader or administrator scope.
+  - Scopes are separated by the space character only: `OidcUserInfoManager` no longer splits claim values on commas
+    or on other whitespace (RFC 6749; the FHIR server splits on single spaces). A value such as `a,b` stays one
+    scope. Tabs and newlines are not separators, to match the FHIR server; empty pieces are dropped. This applies to
+    the `scope`, `scp`, configured scope claims and group claims. The userinfo scope cache version was bumped from 1 to
+    2 so entries built by the earlier comma-splitting parser are not reused after upgrade.
+  - A slug must be clean: the raw text between `access/` and the suffix must equal its own `strip()`, contain no
+    whitespace character and be printable. `access/\t*.*`, `access/ a.read` and `access/a\u200b.read` select nothing,
+    because the FHIR server treats them as different, non-matching codes. Padding is still tolerated in client names.
+  - The `patient/` deny is broader than grant parsing. `has_patient_scope` and the deny prefixes of `scopes_satisfy`
+    split each scope string on whitespace and commas and deny when any piece starts with the prefix (trimmed,
+    case-insensitive), so a hidden `openid<TAB>patient/x.read` or `openid,patient/x.read` still denies. Grant-side
+    matching (`scope_covers`, slug parsing) is unchanged.
+  - API change: the constant `ACCESS_SCOPE_SUFFIX` is replaced by the tuple `ACCESS_SCOPE_SUFFIXES` (`(".*", ".read")`),
+    an importable module constant of `oidcauthlib.authorization.client_slugs` that is not in `__all__`.
+  - Direction of the two behavior changes: read-capable `access/` scopes widen the reader tier to read-only tenant
+    scopes; space-only splitting narrows what is parsed as grants (a comma, tab or newline no longer separates one
+    grant from another). It does not weaken the `patient/` deny, which now also looks inside whitespace- and
+    comma-separated pieces, so a hidden `patient/` scope still denies. Both are Minor release items.
+- Risk, stated plainly: any holder of a reader scope (a `user/` or `system/` wildcard or the exact scope) plus
+  `access/*.*` becomes an all-tenant reader in a service that does not pass `allow_all_tenants=False`. A service that
+  passes `False` is unaffected until it changes that setting; changing it is what widens that service. Before a
+  service stops passing `False`, check which callers hold both a reader scope and `access/*.*`.
+
+#### Differences from the FHIR server that are deliberate
+
+1. Userinfo scopes are merged with the token's own scopes. The FHIR server queries userinfo only when the token has
+   no scope and then replaces it. This library merges both because some providers put the authorizing scopes only on
+   the userinfo response.
+2. The administrator tier is a configured exact all-of match and grants unrestricted access across clients. The FHIR
+   server's `admin/` namespace gates admin routes and debug options and does not bypass tenant filtering; that
+   bypass is the `access/*` wildcard (`docs/resource-authorization.md` section 7).
+3. A `patient/` scope denies the administrator and reader tiers outright. The FHIR server applies patient scopes to
+   patient resources and ignores user and access scopes there.
+4. SMART v2 CRUDS suffixes (`.rs`, `.cru`) are not recognised. The FHIR server parses them only behind a feature
+   flag.
+5. The resource and action of a scope are split at the last `.`; the FHIR server splits at the first `.`. Both fail
+   closed for dotted resource names.
 
 ### Consequences
 

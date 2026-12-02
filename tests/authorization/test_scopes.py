@@ -167,6 +167,28 @@ def test_a_one_shot_iterator_requirement_is_read_once_and_never_admits_everyone(
         ("user/*.*\n", "user/chat.read", False),
         ("user/*.*\t", "user/chat.read", False),
         ("access/*.*", "access/x.y", True),
+        # user/ and system/ are interchangeable, in both directions, and nothing else is aliased.
+        ("system/*.*", "user/chat.read", True),
+        ("system/*.read", "user/chat.read", True),
+        ("system/chat.*", "user/chat.read", True),
+        ("system/chat.read", "user/chat.read", True),
+        ("user/*.*", "system/chat.read", True),
+        ("user/chat.read", "system/chat.read", True),
+        ("system/chat.write", "user/chat.read", False),
+        ("system/other.*", "user/chat.read", False),
+        ("System/*.*", "user/chat.read", False),
+        ("user/*.*", "System/chat.read", False),
+        ("system/*.*", "system/chat.read", True),
+        # A required wildcard is still covered only by an equal scope, aliased or not.
+        ("system/*.*", "user/*.read", False),
+        ("user/*.*", "system/*.read", False),
+        # The alias never reaches admin, patient, access or a wildcard context.
+        ("system/*.*", "admin/chat.read", False),
+        ("system/*.*", "patient/chat.read", False),
+        ("system/*.*", "access/x.*", False),
+        ("*/*.*", "system/chat.read", False),
+        ("admin/*.*", "system/chat.read", False),
+        ("patient/*.*", "system/chat.read", False),
     ],
 )
 def test_scope_covers(held: str, required: str, expected: bool) -> None:
@@ -217,7 +239,10 @@ def _oracle_covers(*, held: str, required: str) -> bool:
     held_match, required_match = _SHAPE.fullmatch(held), _SHAPE.fullmatch(required)
     if held_match is None or required_match is None:
         return False
-    if held_match["context"] != required_match["context"] or held_match["context"] == "*":
+    aliased = {"system": "user"}
+    held_context = aliased.get(held_match["context"], held_match["context"])
+    required_context = aliased.get(required_match["context"], required_match["context"])
+    if held_context != required_context or held_match["context"] == "*":
         return False
     if "*" in required_match["resource"] or "*" in required_match["action"]:
         return False
@@ -262,7 +287,7 @@ def test_every_scope_covers_itself(scope: str) -> None:
     assert scope_covers(held=scope, required=scope)
 
 
-@pytest.mark.parametrize("held", ["other/*.*", "admin/*.*", "access/*.*", "system/*.*", "*/*.*", "patient/*.*"])
+@pytest.mark.parametrize("held", ["other/*.*", "admin/*.*", "access/*.*", "*/*.*", "patient/*.*"])
 def test_a_wildcard_from_another_context_never_covers_a_user_scope(held: str) -> None:
     assert not scope_covers(held=held, required="user/chat.read")
 
@@ -384,3 +409,272 @@ def test_scopes_satisfy_is_exported() -> None:
 
     assert authorization.scopes_satisfy is scopes_satisfy
     assert "scopes_satisfy" in authorization.__all__
+
+
+@pytest.mark.parametrize(
+    ("held", "required", "deny", "expected"),
+    [
+        (["system/*.*"], ["user/chat.read"], [], True),
+        (["user/*.*"], ["system/chat.read"], [], True),
+        (["system/*.*"], ["user/chat.read"], ["patient/"], True),
+        (["patient/*.*", "system/*.*"], ["user/chat.read"], ["patient/"], False),
+        (["patient/*.*", "user/*.*", "access/*.*"], ["system/chat.read"], ["patient/"], False),
+        (["system/*.*"], ["admin/chat.read"], [], False),
+    ],
+)
+def test_scopes_satisfy_treats_system_and_user_alike_and_patient_still_denies(
+    held: list[str], required: list[str], deny: list[str], expected: bool
+) -> None:
+    assert scopes_satisfy(held_scopes=held, required_scopes=required, deny_scope_prefixes=deny) is expected
+
+
+@pytest.mark.parametrize(
+    ("held", "required", "expected"),
+    [
+        (["system/*.*"], ["user/chat.read"], True),
+        (["system/chat.read"], ["user/chat.read", "user/other.read"], False),
+        (["system/*.*", "user/other.read"], ["user/chat.read", "user/other.read"], True),
+    ],
+)
+def test_has_reader_scopes_treats_system_as_user(held: list[str], required: list[str], expected: bool) -> None:
+    assert has_reader_scopes(scopes=held, required_scopes=required) is expected
+
+
+@pytest.mark.parametrize("held", [["system/*.*"], ["system/admin.read"], ["system/chat.read"]])
+def test_system_scopes_never_satisfy_an_exact_administrator_requirement(held: list[str]) -> None:
+    assert not has_admin_scopes(scopes=held, required_scopes=["user/*.*"])
+    assert not has_admin_scopes(scopes=held, required_scopes=["admin/*.*"])
+
+
+# --- Predicates over generated (held, required) pairs, checked against an independent reference. -------------
+
+_HELD_POOL: list[object] = [
+    "user/chat.read",
+    "user/*.*",
+    "system/*.read",
+    "system/chat.*",
+    "admin/*.*",
+    "access/*.*",
+    "patient/*.read",
+    "Patient/x",
+    " user/chat.read",
+    "openid\tpatient/x.read",
+    "a,Patient/x",
+    "patient.read x",
+    "",
+    "   ",
+    None,
+    7,
+]
+_REQUIRED_POOL: list[object] = ["user/chat.read", "system/chat.read", "admin/*.*", "user/*.read", "user/other.read"]
+_BLANK_REQUIRED: list[object] = ["", "  ", "​", None, 3]
+_DENY_POOL: list[object] = ["patient/", " Patient/", "admin/", "user/chat"]
+
+
+def _held_sets() -> list[list[object]]:
+    return [
+        [_HELD_POOL[i] for i in indexes]
+        for size in range(4)
+        for indexes in itertools.combinations(range(len(_HELD_POOL)), size)
+    ]
+
+
+def _required_lists() -> list[list[object]]:
+    pools = [*_REQUIRED_POOL, *_BLANK_REQUIRED]
+    return [[]] + [[a] for a in pools] + [[a, b] for a, b in itertools.combinations(pools, 2)]
+
+
+def _reference_blank(entry: object) -> bool:
+    return not isinstance(entry, str) or entry.strip() == "" or not entry.isprintable()
+
+
+def _reference_reader(*, held: list[object], required: list[object]) -> bool:
+    if not required or any(_reference_blank(entry) for entry in required):
+        return False
+    strings = [entry for entry in held if isinstance(entry, str)]
+    return all(any(_oracle_covers(held=have, required=need) for have in strings) for need in required)  # type: ignore[arg-type]
+
+
+def _reference_words(entry: str) -> list[str]:
+    """The words of a scope string, commas read as spaces, casefolded."""
+    return entry.replace(",", " ").casefold().split()
+
+
+def _reference_satisfy(*, held: list[object], required: list[object], deny: list[object]) -> bool:
+    if not required or any(_reference_blank(entry) for entry in [*required, *deny]):
+        return False
+    strings = [entry for entry in held if isinstance(entry, str) and entry.strip()]
+    prefixes = [entry.strip().casefold() for entry in deny if isinstance(entry, str)]
+    if any(
+        have.strip().casefold().startswith(prefix) or any(word.startswith(prefix) for word in _reference_words(have))
+        for have in strings
+        for prefix in prefixes
+    ):
+        return False
+    return all(any(_oracle_covers(held=have, required=need) for have in strings) for need in required)  # type: ignore[arg-type]
+
+
+def test_has_reader_scopes_agrees_with_an_independent_reference_over_a_generated_grid() -> None:
+    mismatches = [
+        (held, required)
+        for held in _held_sets()
+        for required in _required_lists()
+        if has_reader_scopes(scopes=held, required_scopes=required)  # type: ignore[arg-type]
+        != _reference_reader(held=held, required=required)
+    ]
+
+    assert mismatches == []
+
+
+@pytest.mark.parametrize(
+    "deny", [[], ["patient/"], ["patient/", "admin/"], [" Patient/"], ["user/chat"], [""], [None]], ids=repr
+)
+def test_scopes_satisfy_agrees_with_an_independent_reference_over_a_generated_grid(deny: list[object]) -> None:
+    mismatches = [
+        (held, required)
+        for held in _held_sets()
+        for required in _required_lists()
+        if scopes_satisfy(held_scopes=held, required_scopes=required, deny_scope_prefixes=deny)  # type: ignore[arg-type]
+        != _reference_satisfy(held=held, required=required, deny=deny)
+    ]
+
+    assert mismatches == []
+
+
+def test_the_predicate_grid_reaches_both_outcomes_for_scopes_satisfy() -> None:
+    outcomes = {
+        scopes_satisfy(held_scopes=held, required_scopes=required, deny_scope_prefixes=["patient/"])  # type: ignore[arg-type]
+        for held in _held_sets()
+        for required in _required_lists()
+    }
+
+    assert outcomes == {True, False}
+
+
+def test_has_patient_scope_agrees_with_an_independent_reference_over_a_generated_grid() -> None:
+    mismatches = [
+        held
+        for held in _held_sets()
+        if has_patient_scope(scopes=held)  # type: ignore[arg-type]
+        != any(
+            isinstance(entry, str) and any(word.startswith("patient/") for word in _reference_words(entry))
+            for entry in held
+        )
+    ]
+
+    assert mismatches == []
+
+
+def test_has_admin_scopes_agrees_with_an_independent_reference_over_a_generated_grid() -> None:
+    def reference(held: list[object], required: list[object]) -> bool:
+        if not required or any(_reference_blank(entry) for entry in required):
+            return False
+        strings = {entry for entry in held if isinstance(entry, str)}
+        if any(word.startswith("patient/") for entry in strings for word in _reference_words(entry)):
+            return False
+        return set(required) <= strings
+
+    mismatches = [
+        (held, required)
+        for held in _held_sets()
+        for required in _required_lists()
+        if has_admin_scopes(scopes=held, required_scopes=required) != reference(held, required)  # type: ignore[arg-type]
+    ]
+
+    assert mismatches == []
+
+
+@pytest.mark.parametrize(
+    ("held", "required"),
+    [
+        ("user/*.*", "user/chat.read"),
+        ("system/*.*", "user/chat.read"),
+        ("user/*.*", "system/chat.read"),
+        ("system/chat.*", "user/chat.read"),
+    ],
+)
+def test_scopes_satisfy_is_monotonic_adding_an_unrelated_scope_never_revokes_a_grant(held: str, required: str) -> None:
+    base = scopes_satisfy(held_scopes=[held], required_scopes=[required])
+    widened = scopes_satisfy(held_scopes=[held, "unrelated/thing.read", "access/*.*"], required_scopes=[required])
+
+    assert base is True
+    assert widened is True
+
+
+@pytest.mark.parametrize("deny_prefix", ["patient/", " PATIENT/ "], ids=repr)
+def test_a_deny_prefix_revokes_a_grant_that_would_otherwise_hold(deny_prefix: str) -> None:
+    held = ["user/*.*", "Patient/x"]
+
+    assert scopes_satisfy(held_scopes=held, required_scopes=["user/chat.read"]) is True
+    assert (
+        scopes_satisfy(held_scopes=held, required_scopes=["user/chat.read"], deny_scope_prefixes=[deny_prefix]) is False
+    )
+
+
+# --- The patient deny looks inside whitespace- and comma-separated pieces; grants do not. ------------------------
+
+HIDDEN_PATIENT_SCOPES = [
+    "openid\tpatient/x.read",
+    "openid,patient/x.read",
+    "openid\npatient/x.read",
+    "a patient/x.read",
+    "openid\u00a0patient/x.read",
+    "a, patient/x.read",
+    "  openid\tPATIENT/x.read  ",
+    "openid,Patient/*.*",
+    "patient/x.read",
+]
+NOT_PATIENT_SCOPES = [
+    "xpatient/x.read",
+    "patient.read",
+    "openid,xpatient/x.read",
+    "openid\tpatient.read",
+    "user/patient/x",
+    "",
+]
+
+
+@pytest.mark.parametrize("scope", HIDDEN_PATIENT_SCOPES)
+def test_has_patient_scope_finds_a_patient_piece_inside_one_scope_string(scope: str) -> None:
+    assert has_patient_scope(scopes=["user/chat.read", scope]) is True
+
+
+@pytest.mark.parametrize("scope", NOT_PATIENT_SCOPES)
+def test_has_patient_scope_ignores_lookalikes(scope: str) -> None:
+    assert has_patient_scope(scopes=[scope]) is False
+
+
+@pytest.mark.parametrize("scope", HIDDEN_PATIENT_SCOPES)
+def test_scopes_satisfy_deny_prefix_finds_a_prefix_piece_inside_one_scope_string(scope: str) -> None:
+    held = ["user/*.*", scope]
+
+    assert scopes_satisfy(held_scopes=held, required_scopes=["user/chat.read"]) is True
+    assert (
+        scopes_satisfy(held_scopes=held, required_scopes=["user/chat.read"], deny_scope_prefixes=["patient/"]) is False
+    )
+
+
+@pytest.mark.parametrize("scope", NOT_PATIENT_SCOPES[:-1])
+def test_scopes_satisfy_deny_prefix_ignores_lookalikes(scope: str) -> None:
+    held = ["user/*.*", scope]
+
+    assert (
+        scopes_satisfy(held_scopes=held, required_scopes=["user/chat.read"], deny_scope_prefixes=["patient/"]) is True
+    )
+
+
+@pytest.mark.parametrize("scope", HIDDEN_PATIENT_SCOPES)
+def test_has_admin_scopes_is_false_when_a_patient_piece_is_hidden_in_a_scope_string(scope: str) -> None:
+    assert has_admin_scopes(scopes=["example/admin"], required_scopes=["example/admin"]) is True
+    assert has_admin_scopes(scopes=["example/admin", scope], required_scopes=["example/admin"]) is False
+
+
+@pytest.mark.parametrize("scope", NOT_PATIENT_SCOPES[:-1])
+def test_has_admin_scopes_ignores_patient_lookalikes(scope: str) -> None:
+    assert has_admin_scopes(scopes=["example/admin", scope], required_scopes=["example/admin"]) is True
+
+
+@pytest.mark.parametrize("held", ["openid\tuser/chat.read", "openid,user/chat.read", "user/chat.read,"])
+def test_grant_matching_does_not_look_inside_pieces(held: str) -> None:
+    assert scopes_satisfy(held_scopes=[held], required_scopes=["user/chat.read"]) is False
+    assert has_reader_scopes(scopes=[held], required_scopes=["user/chat.read"]) is False

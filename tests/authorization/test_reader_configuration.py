@@ -25,6 +25,8 @@ VALID_KEYS = "SyntheticOne=synthetic-key-1,SyntheticTwo=synthetic-key-2"
         (["example/admin"], ["example/admin"], VALID_KEYS),
         (["Example/Admin"], ["example/admin"], VALID_KEYS),
         (["access/syntheticone.*"], ["example/admin"], VALID_KEYS),
+        (["access/syntheticone.read"], ["example/admin"], VALID_KEYS),
+        (["access/*.read"], ["example/admin"], VALID_KEYS),
         (["Access/x"], ["example/admin"], VALID_KEYS),
         (["patient/x"], ["example/admin"], VALID_KEYS),
         (["openid"], ["example/admin"], VALID_KEYS),
@@ -38,6 +40,7 @@ VALID_KEYS = "SyntheticOne=synthetic-key-1,SyntheticTwo=synthetic-key-2"
         (["*/chat.read"], ["example/admin"], VALID_KEYS),
         (["example/reader", "user/*.*"], ["example/admin"], VALID_KEYS),
         (["example/reader"], ["access/*.*"], VALID_KEYS),
+        (["example/reader"], ["access/*.read"], VALID_KEYS),
         (["example/reader"], ["Access/Anything.*"], VALID_KEYS),
         (["example/reader"], ["access/acme.*", "example/admin"], VALID_KEYS),
         ([""], ["example/admin"], VALID_KEYS),
@@ -162,6 +165,10 @@ def test_an_administrator_requirement_with_a_specific_scope_is_accepted(
         "User/*.read",
         "USER/CHAT.*",
         "user/chat.read*",
+        "system/*.*",
+        "system/*.read",
+        "system/chat.*",
+        "System/*.*",
     ],
 )
 def test_every_wildcard_reader_scope_is_refused_whatever_its_shape(reader_scope: str) -> None:
@@ -171,7 +178,43 @@ def test_every_wildcard_reader_scope_is_refused_whatever_its_shape(reader_scope:
         )
 
 
-def test_the_production_scope_configuration_is_accepted() -> None:
+def test_the_representative_scope_configuration_is_accepted() -> None:
     validate_reader_configuration(
         reader_scopes=["user/chat.read"], admin_scopes=["admin/*.*"], client_keys_raw=VALID_KEYS
     )
+
+
+@pytest.mark.parametrize("reader_scope", ["system/chat.read", "user/chat.read"])
+def test_an_exact_system_or_user_reader_scope_is_accepted(reader_scope: str) -> None:
+    validate_reader_configuration(reader_scopes=[reader_scope], admin_scopes=["admin/*.*"], client_keys_raw=VALID_KEYS)
+
+
+@pytest.mark.parametrize(
+    ("reader_scope", "admin_scope"),
+    [("system/chat.read", "user/chat.read"), ("user/chat.read", "system/chat.read")],
+)
+def test_a_reader_scope_overlapping_an_administrator_scope_through_the_alias_is_refused(
+    reader_scope: str, admin_scope: str
+) -> None:
+    with pytest.raises(ReaderConfigurationError):
+        validate_reader_configuration(
+            reader_scopes=[reader_scope], admin_scopes=[admin_scope], client_keys_raw=VALID_KEYS
+        )
+
+
+@pytest.mark.parametrize(
+    ("reader_scope", "admin_scope"),
+    [
+        # A dotless scope has no wildcard meaning, so ``system/`` is never read as ``user/`` for it.
+        ("system/reader", "user/reader"),
+        ("user/reader", "system/reader"),
+        # ``scope_covers`` aliases only an exact lowercase ``system`` context.
+        ("System/chat.read", "user/chat.read"),
+        ("user/chat.read", "System/chat.read"),
+        ("SYSTEM/chat.read", "user/chat.read"),
+    ],
+)
+def test_scopes_that_can_never_cover_each_other_are_not_refused_as_an_overlap(
+    reader_scope: str, admin_scope: str
+) -> None:
+    validate_reader_configuration(reader_scopes=[reader_scope], admin_scopes=[admin_scope], client_keys_raw=VALID_KEYS)

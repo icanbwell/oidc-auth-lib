@@ -19,6 +19,20 @@ from oidcauthlib.authorization.client_slugs import (
         ("Access/Tenant.*", None),
         ("ACCESS/TENANT.*", None),
         ("access/Tenant.Read", None),
+        ("access/tenant.read", "tenant"),
+        ("access/Tenant.read", "tenant"),
+        ("access/*.read", "*"),
+        ("access/a.b.read", "a.b"),
+        ("access/tenant.write", None),
+        ("access/tenant.rs", None),
+        ("access/tenant.r", None),
+        ("access/tenant.cruds", None),
+        ("access/.read", None),
+        ("access/ .read", None),
+        (" access/tenant.read", None),
+        ("access/tenant.read ", None),
+        ("access/tenant.READ", None),
+        ("Access/tenant.read", None),
         ("access/Stra\u00dfe.*", "stra\u00dfe"),
         ("access/\u212a.*", "\u212a"),
         (" access/tenant.* ", None),
@@ -30,8 +44,6 @@ from oidcauthlib.authorization.client_slugs import (
         ("access/ .*", None),
         ("user/patient/x", None),
         ("xaccess/tenant.*", None),
-        ("access/demo.read", None),
-        ("access/*.read", None),
         ("access/demo", None),
         ("access/*", None),
         ("", None),
@@ -39,6 +51,83 @@ from oidcauthlib.authorization.client_slugs import (
 )
 def test_slug_from_access_scope(scope: str, expected: str | None) -> None:
     assert slug_from_access_scope(scope=scope) == expected
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "access/\t*.*",
+        "access/\t*.read",
+        "access/*\t.*",
+        "access/ *.*",
+        "access/* .*",
+        "access/\tdemo.read",
+        "access/demo\n.read",
+        "access/de mo.read",
+        "access/de\tmo.*",
+        "access/\u00a0demo.read",
+        "access/demo\u00a0.read",
+        "access/de\u200bmo.read",
+        "access/\u200bdemo.*",
+        "access/demo\x00.*",
+        "access/\u2003demo.*",
+        "access/\uff0a.\uff0a",
+        "access/.*",
+        "access/.read",
+        "access/demo.READ",
+        "access/demo.Read",
+    ],
+    ids=[
+        "tab-before-wildcard",
+        "tab-before-wildcard-read",
+        "tab-after-wildcard",
+        "space-before-wildcard",
+        "space-after-wildcard",
+        "tab-before-slug",
+        "newline-after-slug",
+        "space-inside-slug",
+        "tab-inside-slug",
+        "nbsp-before-slug",
+        "nbsp-after-slug",
+        "zero-width-space-inside",
+        "zero-width-space-before",
+        "nul-after-slug",
+        "em-space-before-slug",
+        "fullwidth-wildcard",
+        "empty-slug-star",
+        "empty-slug-read",
+        "upper-read",
+        "title-read",
+    ],
+)
+def test_a_hostile_access_scope_gives_no_slug(scope: str) -> None:
+    assert slug_from_access_scope(scope=scope) is None
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [("access/*.*.read", "*.*"), ("access/*.*.*", "*.*"), ("access/demo.read.read", "demo.read")],
+    ids=["doubled-suffix-wildcard-read", "doubled-suffix-wildcard-star", "doubled-read-suffix"],
+)
+def test_a_doubled_suffix_gives_a_dotted_slug_that_is_never_the_wildcard(scope: str, expected: str) -> None:
+    slug = slug_from_access_scope(scope=scope)
+
+    assert slug == expected
+    assert slug != WILDCARD_SLUG
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [("access/demo.read", "demo"), ("access/Demo.*", "demo"), ("access/*.read", "*"), ("access/d-e_m.o.*", "d-e_m.o")],
+)
+def test_a_clean_access_scope_still_gives_its_slug(scope: str, expected: str) -> None:
+    assert slug_from_access_scope(scope=scope) == expected
+
+
+def test_a_padded_client_name_still_selects_its_client_through_a_clean_slug() -> None:
+    resolver = ClientSlugResolver.from_client_keys(clients={" \tPadded ": "synthetic-key"})
+
+    assert resolver.keys_for(slug=slug_from_access_scope(scope="access/padded.read") or "") == {"synthetic-key"}
 
 
 @pytest.mark.parametrize(
@@ -146,7 +235,9 @@ def test_no_warning_when_every_key_is_a_string(caplog: pytest.LogCaptureFixture)
     assert caplog.records == []
 
 
-@pytest.mark.parametrize("scope", ["access/two.*", "access/Two.*", "access/TWO.*"])
+@pytest.mark.parametrize(
+    "scope", ["access/two.*", "access/Two.*", "access/TWO.*", "access/two.read", "access/TWO.read"]
+)
 def test_an_access_scope_selects_its_client_whatever_the_case_of_the_slug(scope: str) -> None:
     resolver = ClientSlugResolver.from_client_keys(clients={"Two": "synthetic-key-2"})
 
@@ -164,7 +255,7 @@ def test_two_aliases_for_one_key_each_select_that_key() -> None:
     assert resolver.all_keys == frozenset({"synthetic-key-1"})
 
 
-@pytest.mark.parametrize("scope", ["Access/Two.*", "ACCESS/TWO.*", "access/Two.Read"])
+@pytest.mark.parametrize("scope", ["Access/Two.*", "ACCESS/TWO.*", "access/Two.Read", "Access/Two.read"])
 def test_a_scope_with_a_different_prefix_or_suffix_case_selects_no_client(scope: str) -> None:
     assert slug_from_access_scope(scope=scope) is None
 

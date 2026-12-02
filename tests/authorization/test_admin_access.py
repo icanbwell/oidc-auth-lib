@@ -63,7 +63,17 @@ def _resolve(
             frozenset({"synthetic-key-1", "synthetic-key-2"}),
             None,
         ),
-        (["example/reader", "access/syntheticone.read"], False, None, frozenset(), DenialReason.NO_ACCESS_SCOPE),
+        (
+            ["example/reader", "access/syntheticone.read"],
+            False,
+            AdminTier.READER,
+            frozenset({"synthetic-key-1"}),
+            None,
+        ),
+        (["example/reader", "access/*.read"], True, AdminTier.READER, CLIENTS.all_keys, None),
+        (["example/reader", "access/*.read"], False, None, frozenset(), DenialReason.UNMAPPED_ACCESS_SCOPE),
+        (["example/reader", "access/syntheticone.write"], False, None, frozenset(), DenialReason.NO_ACCESS_SCOPE),
+        (["example/reader", "access/syntheticone.rs"], False, None, frozenset(), DenialReason.NO_ACCESS_SCOPE),
         ([], False, None, frozenset(), DenialReason.NOT_A_READER),
     ],
 )
@@ -415,16 +425,16 @@ def test_a_held_wildcard_with_the_all_tenants_flag_selects_every_client() -> Non
     assert access.allowed_client_keys == CLIENTS.all_keys
 
 
-PROD_ADMIN = ["admin/*.*"]
-PROD_READER = ["user/chat.read"]
+ADMIN_REQUIREMENT = ["admin/*.*"]
+READER_REQUIREMENT = ["user/chat.read"]
 
 
-def _resolve_prod(*, scopes: list[str], allow_all_tenants: bool = False) -> AdminAccess:
-    """The scope configuration the three services run with: ADMIN_SCOPES and ADMIN_READER_SCOPES."""
+def _resolve_representative(*, scopes: list[str], allow_all_tenants: bool = False) -> AdminAccess:
+    """A representative scope configuration: one administrator scope set and one reader scope set."""
     return resolve_admin_access(
         scopes=scopes,
-        admin_scopes=PROD_ADMIN,
-        reader_scopes=PROD_READER,
+        admin_scopes=ADMIN_REQUIREMENT,
+        reader_scopes=READER_REQUIREMENT,
         clients=CLIENTS,
         allow_all_tenants=allow_all_tenants,
     )
@@ -450,7 +460,10 @@ TWO = frozenset({"synthetic-key-2"})
         (["user/*.*", "access/*.*"], None, frozenset(), DenialReason.UNMAPPED_ACCESS_SCOPE),
         # A wildcard from any other context, a narrower action or another resource is not a reader scope.
         (["admin/chat.*", "access/syntheticone.*"], None, frozenset(), DenialReason.NOT_A_READER),
-        (["system/*.*", "access/syntheticone.*"], None, frozenset(), DenialReason.NOT_A_READER),
+        (["system/*.*", "access/syntheticone.*"], AdminTier.READER, ONE, None),
+        (["system/chat.read", "access/syntheticone.*"], AdminTier.READER, ONE, None),
+        (["system/other.*", "access/syntheticone.*"], None, frozenset(), DenialReason.NOT_A_READER),
+        (["System/*.*", "access/syntheticone.*"], None, frozenset(), DenialReason.NOT_A_READER),
         (["fhir/*.*", "access/syntheticone.*"], None, frozenset(), DenialReason.NOT_A_READER),
         (["*/*.*", "access/syntheticone.*"], None, frozenset(), DenialReason.NOT_A_READER),
         (["user/*.write", "access/syntheticone.*"], None, frozenset(), DenialReason.NOT_A_READER),
@@ -467,10 +480,10 @@ TWO = frozenset({"synthetic-key-2"})
         (["admin/*.*", "user/*.*", "access/syntheticone.*"], AdminTier.ADMIN, None, None),
     ],
 )
-def test_the_production_scope_configuration(
+def test_the_representative_scope_configuration(
     scopes: list[str], tier: AdminTier | None, keys: frozenset[str] | None, reason: DenialReason | None
 ) -> None:
-    access = _resolve_prod(scopes=scopes)
+    access = _resolve_representative(scopes=scopes)
 
     assert access.tier is tier
     assert access.allowed_client_keys == keys
@@ -496,7 +509,7 @@ def test_the_production_scope_configuration(
 def test_a_patient_scope_denies_every_tier_whatever_else_is_held(
     patient_scope: str, other_scopes: list[str], allow_all_tenants: bool
 ) -> None:
-    access = _resolve_prod(scopes=[*other_scopes, patient_scope], allow_all_tenants=allow_all_tenants)
+    access = _resolve_representative(scopes=[*other_scopes, patient_scope], allow_all_tenants=allow_all_tenants)
 
     assert access.tier is None
     assert access.allowed_client_keys == frozenset()
@@ -507,8 +520,8 @@ def test_a_patient_scope_denies_every_tier_whatever_else_is_held(
 def test_reader_status_survives_unrelated_extra_scopes_but_not_a_patient_scope(held: str) -> None:
     base = [held, "access/syntheticone.*"]
 
-    with_noise = _resolve_prod(scopes=[*base, "openid", "profile", "email", "groups", "x/y.z"])
-    with_patient = _resolve_prod(scopes=[*base, "patient/*.*"])
+    with_noise = _resolve_representative(scopes=[*base, "openid", "profile", "email", "groups", "x/y.z"])
+    with_patient = _resolve_representative(scopes=[*base, "patient/*.*"])
 
     assert with_noise.tier is AdminTier.READER and with_noise.allowed_client_keys == ONE
     assert with_patient.tier is None and with_patient.denial_reason == DenialReason.PATIENT_SCOPE
@@ -527,7 +540,7 @@ def test_reader_status_survives_unrelated_extra_scopes_but_not_a_patient_scope(h
 def test_every_required_reader_scope_must_be_covered(scopes: list[str], tier: AdminTier | None) -> None:
     access = resolve_admin_access(
         scopes=scopes,
-        admin_scopes=PROD_ADMIN,
+        admin_scopes=ADMIN_REQUIREMENT,
         reader_scopes=["user/chat.read", "user/other.read"],
         clients=CLIENTS,
         allow_all_tenants=False,
@@ -539,7 +552,7 @@ def test_every_required_reader_scope_must_be_covered(scopes: list[str], tier: Ad
 def test_a_generator_of_reader_scopes_is_read_once_and_still_decided_correctly() -> None:
     access = resolve_admin_access(
         scopes=["user/*.*", "access/syntheticone.*"],
-        admin_scopes=PROD_ADMIN,
+        admin_scopes=ADMIN_REQUIREMENT,
         reader_scopes=(scope for scope in ["user/chat.read"]),  # type: ignore[arg-type]  # one-shot input
         clients=CLIENTS,
         allow_all_tenants=False,
@@ -552,7 +565,7 @@ def test_a_generator_of_reader_scopes_is_read_once_and_still_decided_correctly()
 def test_a_wildcard_requirement_is_never_satisfied_by_a_broader_wildcard_even_with_a_tenant() -> None:
     access = resolve_admin_access(
         scopes=["user/*.*", "access/syntheticone.*"],
-        admin_scopes=PROD_ADMIN,
+        admin_scopes=ADMIN_REQUIREMENT,
         reader_scopes=["user/*.read"],
         clients=CLIENTS,
         allow_all_tenants=False,
@@ -563,8 +576,177 @@ def test_a_wildcard_requirement_is_never_satisfied_by_a_broader_wildcard_even_wi
 
 
 def test_a_wildcard_reader_never_gets_the_all_tenants_grant_without_the_flag() -> None:
-    without_flag = _resolve_prod(scopes=["user/*.*", "access/*.*"])
-    with_flag = _resolve_prod(scopes=["user/*.*", "access/*.*"], allow_all_tenants=True)
+    without_flag = _resolve_representative(scopes=["user/*.*", "access/*.*"])
+    with_flag = _resolve_representative(scopes=["user/*.*", "access/*.*"], allow_all_tenants=True)
 
     assert without_flag.tier is None
     assert with_flag.tier is AdminTier.READER and with_flag.allowed_client_keys == CLIENTS.all_keys
+
+
+ALL_KEYS = CLIENTS.all_keys
+USER_AND_ACCESS_WILDCARDS = ["user/*.*", "access/*.*"]
+PATIENT_APP = ["patient/*.*", "user/*.*", "access/*.*"]
+
+
+def _resolve_default_flag(*, scopes: list[str]) -> AdminAccess:
+    """The call a service makes when it does not pass ``allow_all_tenants`` at all."""
+    return resolve_admin_access(
+        scopes=scopes, admin_scopes=ADMIN_REQUIREMENT, reader_scopes=READER_REQUIREMENT, clients=CLIENTS
+    )
+
+
+@pytest.mark.parametrize(
+    "scopes",
+    [
+        USER_AND_ACCESS_WILDCARDS,
+        ["system/*.*", "access/*.*"],
+        ["system/chat.read", "access/*.*"],
+        ["user/chat.read", "access/*.*"],
+        ["user/*.*", "access/*.*", "access/syntheticone.*"],
+    ],
+)
+def test_access_wildcard_selects_every_client_by_default(scopes: list[str]) -> None:
+    access = _resolve_default_flag(scopes=scopes)
+
+    assert access.tier is AdminTier.READER
+    assert access.allowed_client_keys == ALL_KEYS
+
+
+@pytest.mark.parametrize(
+    "scopes", [USER_AND_ACCESS_WILDCARDS, ["system/*.*", "access/*.*"], ["user/chat.read", "access/*.*"]]
+)
+def test_an_explicit_false_keeps_the_all_tenants_scope_selecting_nothing(scopes: list[str]) -> None:
+    access = _resolve_representative(scopes=scopes, allow_all_tenants=False)
+
+    assert access.tier is None
+    assert access.denial_reason is DenialReason.UNMAPPED_ACCESS_SCOPE
+    assert access.allowed_client_keys == frozenset()
+
+
+@pytest.mark.parametrize("allow_all_tenants", [False, True])
+def test_a_named_tenant_scope_is_a_union_unchanged_by_the_flag(allow_all_tenants: bool) -> None:
+    access = _resolve_representative(
+        scopes=["system/*.*", "access/syntheticone.*", "access/synthetictwo.*"], allow_all_tenants=allow_all_tenants
+    )
+
+    assert access.tier is AdminTier.READER
+    assert access.allowed_client_keys == ONE | TWO
+
+
+@pytest.mark.parametrize("scopes", [["system/*.*", "access/syntheticone.*"], ["access/*.*"], ["system/*.*"]])
+def test_system_scopes_never_make_an_administrator(scopes: list[str]) -> None:
+    for flag in (False, True):
+        assert _resolve_representative(scopes=scopes, allow_all_tenants=flag).tier is not AdminTier.ADMIN
+
+
+@pytest.mark.parametrize("flag", [False, True, None])
+@pytest.mark.parametrize(
+    "scopes",
+    [
+        PATIENT_APP,
+        ["patient/Observation.read", *USER_AND_ACCESS_WILDCARDS],
+        ["patient/*.*", "system/*.*", "access/*.*"],
+        ["patient/*.*", "system/chat.read", "access/syntheticone.*"],
+        ["patient/*.*", "admin/*.*", "system/*.*", "access/*.*"],
+    ],
+)
+def test_patient_scope_still_denies_before_user_system_and_access_scopes(scopes: list[str], flag: bool | None) -> None:
+    access = (
+        _resolve_default_flag(scopes=scopes)
+        if flag is None
+        else _resolve_representative(scopes=scopes, allow_all_tenants=flag)
+    )
+
+    assert access.tier is None
+    assert access.denial_reason is DenialReason.PATIENT_SCOPE
+    assert access.allowed_client_keys == frozenset()
+
+
+# --- Hostile access scopes never select a tenant, and never the wildcard. -----------------------------------------
+
+SLUG_LESS_ACCESS_SCOPES = [
+    "access/\t*.*",
+    "access/\t*.read",
+    "access/ *.*",
+    "access/* .*",
+    "access/\tsyntheticone.read",
+    "access/synthetic one.read",
+    "access/syntheticone\n.read",
+    "access/\u00a0syntheticone.*",
+    "access/synthetic\u200bone.*",
+    "access/\uff0a.\uff0a",
+    "access/.*",
+    "access/syntheticone.READ",
+]
+DOTTED_SLUG_ACCESS_SCOPES = ["access/*.*.read", "access/*.*.*", "access/syntheticone.read.read"]
+
+
+@pytest.mark.parametrize("allow_all_tenants", [False, True])
+@pytest.mark.parametrize("hostile", SLUG_LESS_ACCESS_SCOPES)
+def test_a_hostile_access_scope_selects_no_tenant_even_with_the_all_tenants_flag(
+    hostile: str, allow_all_tenants: bool
+) -> None:
+    access = _resolve_representative(scopes=["user/chat.read", hostile], allow_all_tenants=allow_all_tenants)
+
+    assert access.tier is None
+    assert access.denial_reason is DenialReason.NO_ACCESS_SCOPE
+    assert access.allowed_client_keys == frozenset()
+
+
+@pytest.mark.parametrize("allow_all_tenants", [False, True])
+@pytest.mark.parametrize("hostile", DOTTED_SLUG_ACCESS_SCOPES)
+def test_a_doubled_suffix_access_scope_selects_no_tenant_even_with_the_all_tenants_flag(
+    hostile: str, allow_all_tenants: bool
+) -> None:
+    access = _resolve_representative(scopes=["user/chat.read", hostile], allow_all_tenants=allow_all_tenants)
+
+    assert access.tier is None
+    assert access.denial_reason is DenialReason.UNMAPPED_ACCESS_SCOPE
+    assert access.allowed_client_keys == frozenset()
+
+
+@pytest.mark.parametrize("hostile", [*SLUG_LESS_ACCESS_SCOPES, *DOTTED_SLUG_ACCESS_SCOPES])
+def test_a_hostile_access_scope_next_to_a_clean_one_adds_nothing_to_the_selection(hostile: str) -> None:
+    access = _resolve_representative(
+        scopes=["user/chat.read", "access/syntheticone.*", hostile], allow_all_tenants=True
+    )
+
+    assert access.tier is AdminTier.READER
+    assert access.allowed_client_keys == ONE
+
+
+# --- A patient scope hidden inside one scope string still denies. -------------------------------------------------
+
+HIDDEN_PATIENT_SCOPES = [
+    "openid\tpatient/x.read",
+    "openid,patient/x.read",
+    "openid\npatient/x.read",
+    "a patient/x.read",
+    "  openid\tPATIENT/x.read  ",
+    "openid,Patient/*.*",
+]
+PATIENT_LOOKALIKES = ["xpatient/x.read", "patient.read", "openid,xpatient/x.read", "openid\tpatient.read"]
+
+
+@pytest.mark.parametrize("allow_all_tenants", [False, True])
+@pytest.mark.parametrize("hidden", HIDDEN_PATIENT_SCOPES)
+@pytest.mark.parametrize(
+    "others",
+    [["admin/*.*"], ["user/chat.read", "access/syntheticone.*"], ["user/*.*", "access/*.*"]],
+    ids=["administrator", "reader", "all-tenants-reader"],
+)
+def test_a_hidden_patient_piece_denies_every_tier(others: list[str], hidden: str, allow_all_tenants: bool) -> None:
+    access = _resolve_representative(scopes=[*others, hidden], allow_all_tenants=allow_all_tenants)
+
+    assert access.tier is None
+    assert access.denial_reason is DenialReason.PATIENT_SCOPE
+    assert access.allowed_client_keys == frozenset()
+
+
+@pytest.mark.parametrize("lookalike", PATIENT_LOOKALIKES)
+def test_a_patient_lookalike_does_not_deny(lookalike: str) -> None:
+    admin = _resolve_representative(scopes=["admin/*.*", lookalike])
+    reader = _resolve_representative(scopes=["user/chat.read", "access/syntheticone.*", lookalike])
+
+    assert admin.tier is AdminTier.ADMIN
+    assert reader.tier is AdminTier.READER

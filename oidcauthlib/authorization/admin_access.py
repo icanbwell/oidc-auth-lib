@@ -8,13 +8,14 @@ Order of the rules:
 2. every administrator scope held: ``ADMIN``, unrestricted;
 3. every reader scope held plus at least one ``access/<slug>.*`` whose slug
    selects a client: ``READER``, limited to those clients' keys. ``access/*.*``
-   is honored only when ``allow_all_tenants`` is set, and then means every
-   client in the resolver (a set, so a record outside it stays administrator-only);
+   means every client in the resolver unless the caller passes
+   ``allow_all_tenants=False`` (a set, so a record outside it stays administrator-only);
 4. anything else is denied, with the reason that names the missing piece.
 
 Administrator scopes are matched exactly. A reader scope is matched with
 ``scope_covers``: a held ``user/*.*`` or ``user/*.read`` satisfies a required
-``user/chat.read``. ``access/*.*`` alone never grants the reader tier.
+``user/chat.read``; ``system/`` and ``user/`` are interchangeable there, as in fhir-server. ``access/*.*``
+alone never grants the reader tier.
 """
 
 import logging
@@ -118,14 +119,15 @@ def resolve_admin_access(
     admin_scopes: Sequence[str],
     reader_scopes: Sequence[str],
     clients: ClientSlugResolver,
-    allow_all_tenants: bool,
+    allow_all_tenants: bool = True,
 ) -> AdminAccess:
     """The tier ``scopes`` (the merged token and userinfo scopes) grant.
 
     ``admin_scopes`` and ``reader_scopes`` are all-of requirements; an empty one,
     or one with a blank entry, admits nobody. Entries of ``scopes`` that are not
-    strings are ignored (and counted in one warning). ``allow_all_tenants`` lets ``access/*.*`` select every
-    client in ``clients``, including a client whose own slug is ambiguous. Never
+    strings are ignored (and counted in one warning). ``allow_all_tenants`` (default ``True``, as in fhir-server) lets ``access/*.*``
+    select every client in ``clients``, including a client whose own slug is ambiguous; pass ``False``
+    to ignore ``access/*.*``. Never
     raises.
 
     Args:
@@ -134,7 +136,8 @@ def resolve_admin_access(
         reader_scopes: every one of these must be held, or covered by a held wildcard such as
             ``user/*.*`` (see ``scope_covers``), for the reader tier.
         clients: resolves ``access/<slug>.*`` scopes to client keys.
-        allow_all_tenants: whether ``access/*.*`` selects every client.
+        allow_all_tenants: whether ``access/*.*`` selects every client; defaults to ``True``. A service
+            that passes ``False`` explicitly keeps the narrower behavior until it changes that setting.
     """
     all_scopes = list(scopes)
     held = {scope for scope in all_scopes if isinstance(scope, str)}
