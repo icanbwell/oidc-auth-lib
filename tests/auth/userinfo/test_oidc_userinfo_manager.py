@@ -237,6 +237,40 @@ class TestBuildScopes:
 
         assert scopes == ["a", "b", "c d"]
 
+    def test_a_group_claim_given_as_one_string_is_still_split_on_spaces(self) -> None:
+        # Known residual (ADR 0001, amendment BAI-2181): a bare string has no item boundaries, so a single group
+        # whose name holds a space is split. Providers must send groups as a list. If this behavior changes, update
+        # the ADR and docs/security.md with it.
+        manager = _Fixture().manager(group_claims=["groups"])
+
+        scopes = manager.build_scopes(claims={"groups": "Support user/chat.read"})
+
+        assert scopes == ["Support", "user/chat.read"]
+
+    @pytest.mark.parametrize(
+        "item, expected",
+        [
+            (" admin ", ["admin"]),  # no-break space padding is trimmed
+            (" admin ", ["admin"]),  # em space padding is trimmed
+            ("\nadmin\r\n", ["admin"]),  # line breaks are trimmed
+            ("​admin", ["​admin"]),  # zero-width space is not whitespace: stays a different scope
+            ("ad min", ["ad min"]),  # inner no-break space is not a separator or a trim
+        ],
+    )
+    def test_group_item_padding_is_trimmed_but_only_whitespace_and_only_at_the_ends(
+        self, item: str, expected: list[str]
+    ) -> None:
+        manager = _Fixture().manager(group_claims=["groups"])
+
+        assert manager.build_scopes(claims={"groups": [item]}) == expected
+
+    def test_a_group_item_padded_with_unicode_whitespace_does_not_hide_a_patient_scope(self) -> None:
+        manager = _Fixture().manager(group_claims=["groups"])
+
+        scopes = manager.build_scopes(claims={"groups": ["admin", " patient/x.read "]})
+
+        assert has_patient_scope(scopes=scopes)
+
     def test_scp_as_string(self) -> None:
         assert _Fixture().manager().build_scopes(claims={"scp": "one two"}) == [
             "one",
