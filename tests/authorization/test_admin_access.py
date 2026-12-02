@@ -430,7 +430,7 @@ PROD_READER = ["user/chat.read"]
 
 
 def _resolve_prod(*, scopes: list[str], allow_all_tenants: bool = False) -> AdminAccess:
-    """The scope configuration the three services run with: ADMIN_SCOPES and ADMIN_READER_SCOPES."""
+    """A representative scope configuration: one administrator scope set and one reader scope set."""
     return resolve_admin_access(
         scopes=scopes,
         admin_scopes=PROD_ADMIN,

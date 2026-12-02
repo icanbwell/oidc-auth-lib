@@ -444,3 +444,153 @@ def test_has_reader_scopes_treats_system_as_user(held: list[str], required: list
 def test_system_scopes_never_satisfy_an_exact_administrator_requirement(held: list[str]) -> None:
     assert not has_admin_scopes(scopes=held, required_scopes=["user/*.*"])
     assert not has_admin_scopes(scopes=held, required_scopes=["admin/*.*"])
+
+
+# --- Predicates over generated (held, required) pairs, checked against an independent reference. -------------
+
+_HELD_POOL: list[object] = [
+    "user/chat.read",
+    "user/*.*",
+    "system/*.read",
+    "system/chat.*",
+    "admin/*.*",
+    "access/*.*",
+    "patient/*.read",
+    "Patient/x",
+    " user/chat.read",
+    "",
+    "   ",
+    None,
+    7,
+]
+_REQUIRED_POOL: list[object] = ["user/chat.read", "system/chat.read", "admin/*.*", "user/*.read", "user/other.read"]
+_BLANK_REQUIRED: list[object] = ["", "  ", "​", None, 3]
+_DENY_POOL: list[object] = ["patient/", " Patient/", "admin/", "user/chat"]
+
+
+def _held_sets() -> list[list[object]]:
+    return [
+        [_HELD_POOL[i] for i in indexes]
+        for size in range(4)
+        for indexes in itertools.combinations(range(len(_HELD_POOL)), size)
+    ]
+
+
+def _required_lists() -> list[list[object]]:
+    pools = [*_REQUIRED_POOL, *_BLANK_REQUIRED]
+    return [[]] + [[a] for a in pools] + [[a, b] for a, b in itertools.combinations(pools, 2)]
+
+
+def _reference_blank(entry: object) -> bool:
+    return not isinstance(entry, str) or entry.strip() == "" or not entry.isprintable()
+
+
+def _reference_reader(*, held: list[object], required: list[object]) -> bool:
+    if not required or any(_reference_blank(entry) for entry in required):
+        return False
+    strings = [entry for entry in held if isinstance(entry, str)]
+    return all(any(_oracle_covers(held=have, required=need) for have in strings) for need in required)  # type: ignore[arg-type]
+
+
+def _reference_satisfy(*, held: list[object], required: list[object], deny: list[object]) -> bool:
+    if not required or any(_reference_blank(entry) for entry in [*required, *deny]):
+        return False
+    strings = [entry for entry in held if isinstance(entry, str) and entry.strip()]
+    prefixes = [entry.strip().casefold() for entry in deny if isinstance(entry, str)]
+    if any(have.strip().casefold().startswith(prefix) for have in strings for prefix in prefixes):
+        return False
+    return all(any(_oracle_covers(held=have, required=need) for have in strings) for need in required)  # type: ignore[arg-type]
+
+
+def test_has_reader_scopes_agrees_with_an_independent_reference_over_a_generated_grid() -> None:
+    mismatches = [
+        (held, required)
+        for held in _held_sets()
+        for required in _required_lists()
+        if has_reader_scopes(scopes=held, required_scopes=required)  # type: ignore[arg-type]
+        != _reference_reader(held=held, required=required)
+    ]
+
+    assert mismatches == []
+
+
+@pytest.mark.parametrize(
+    "deny", [[], ["patient/"], ["patient/", "admin/"], [" Patient/"], ["user/chat"], [""], [None]], ids=repr
+)
+def test_scopes_satisfy_agrees_with_an_independent_reference_over_a_generated_grid(deny: list[object]) -> None:
+    mismatches = [
+        (held, required)
+        for held in _held_sets()
+        for required in _required_lists()
+        if scopes_satisfy(held_scopes=held, required_scopes=required, deny_scope_prefixes=deny)  # type: ignore[arg-type]
+        != _reference_satisfy(held=held, required=required, deny=deny)
+    ]
+
+    assert mismatches == []
+
+
+def test_the_predicate_grid_reaches_both_outcomes_for_scopes_satisfy() -> None:
+    outcomes = {
+        scopes_satisfy(held_scopes=held, required_scopes=required, deny_scope_prefixes=["patient/"])  # type: ignore[arg-type]
+        for held in _held_sets()
+        for required in _required_lists()
+    }
+
+    assert outcomes == {True, False}
+
+
+def test_has_patient_scope_agrees_with_an_independent_reference_over_a_generated_grid() -> None:
+    mismatches = [
+        held
+        for held in _held_sets()
+        if has_patient_scope(scopes=held)  # type: ignore[arg-type]
+        != any(isinstance(entry, str) and entry.strip().casefold().startswith("patient/") for entry in held)
+    ]
+
+    assert mismatches == []
+
+
+def test_has_admin_scopes_agrees_with_an_independent_reference_over_a_generated_grid() -> None:
+    def reference(held: list[object], required: list[object]) -> bool:
+        if not required or any(_reference_blank(entry) for entry in required):
+            return False
+        strings = {entry for entry in held if isinstance(entry, str)}
+        if any(entry.strip().casefold().startswith("patient/") for entry in strings):
+            return False
+        return set(required) <= strings
+
+    mismatches = [
+        (held, required)
+        for held in _held_sets()
+        for required in _required_lists()
+        if has_admin_scopes(scopes=held, required_scopes=required) != reference(held, required)  # type: ignore[arg-type]
+    ]
+
+    assert mismatches == []
+
+
+@pytest.mark.parametrize(
+    ("held", "required"),
+    [
+        ("user/*.*", "user/chat.read"),
+        ("system/*.*", "user/chat.read"),
+        ("user/*.*", "system/chat.read"),
+        ("system/chat.*", "user/chat.read"),
+    ],
+)
+def test_scopes_satisfy_is_monotonic_adding_an_unrelated_scope_never_revokes_a_grant(held: str, required: str) -> None:
+    base = scopes_satisfy(held_scopes=[held], required_scopes=[required])
+    widened = scopes_satisfy(held_scopes=[held, "unrelated/thing.read", "access/*.*"], required_scopes=[required])
+
+    assert base is True
+    assert widened is True
+
+
+@pytest.mark.parametrize("deny_prefix", ["patient/", " PATIENT/ "], ids=repr)
+def test_a_deny_prefix_revokes_a_grant_that_would_otherwise_hold(deny_prefix: str) -> None:
+    held = ["user/*.*", "Patient/x"]
+
+    assert scopes_satisfy(held_scopes=held, required_scopes=["user/chat.read"]) is True
+    assert (
+        scopes_satisfy(held_scopes=held, required_scopes=["user/chat.read"], deny_scope_prefixes=[deny_prefix]) is False
+    )

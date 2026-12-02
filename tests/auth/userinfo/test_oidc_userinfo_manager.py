@@ -16,6 +16,7 @@ from oidcauthlib.auth.well_known_configuration.well_known_configuration_cache_re
 from oidcauthlib.auth.well_known_configuration.well_known_configuration_manager import (
     WellKnownConfigurationManager,
 )
+from oidcauthlib.authorization import AdminTier, ClientSlugResolver, DenialReason, resolve_admin_access
 
 ISSUER = "https://issuer.example.com"
 USERINFO_URL = f"{ISSUER}/userinfo"
@@ -203,6 +204,134 @@ class TestBuildScopes:
             "Obs.read",
             "Other",
         ]
+
+
+class TestBuildScopesEdgeCases:
+    @pytest.mark.parametrize(
+        "value",
+        [None, 3, 1.5, True, b"a b", ("a", "b"), {"a", "b"}, {"a": "b"}, object()],
+        ids=["none", "int", "float", "bool", "bytes", "tuple", "set", "dict", "object"],
+    )
+    def test_a_claim_that_is_neither_a_string_nor_a_list_gives_no_scopes(self, value: Any) -> None:
+        manager = _Fixture().manager(scope_claims=["extra"], group_claims=["groups"])
+
+        scopes = manager.build_scopes(claims={"scope": value, "scp": value, "extra": value, "groups": value})
+
+        assert scopes == []
+
+    def test_no_claims_give_no_scopes(self) -> None:
+        assert _Fixture().manager().build_scopes(claims={}) == []
+
+    @pytest.mark.parametrize(
+        "separator",
+        ["\u00a0", "\u2003", "\r", "\x0b", "\x0c", "\u200b"],
+        ids=["nbsp", "em-space", "cr", "vertical-tab", "form-feed", "zero-width-space"],
+    )
+    def test_only_the_space_character_separates_scopes_so_other_whitespace_stays_inside_one_scope(
+        self, separator: str
+    ) -> None:
+        scopes = _Fixture().manager().build_scopes(claims={"scope": f"a{separator}b"})
+
+        assert scopes == [f"a{separator}b"]
+
+    def test_scopes_keep_their_case(self) -> None:
+        scopes = _Fixture().manager().build_scopes(claims={"scope": "User/Chat.Read user/chat.read"})
+
+        assert scopes == ["User/Chat.Read", "user/chat.read"]
+
+    def test_scopes_from_every_claim_are_merged_in_first_seen_order_without_duplicates(self) -> None:
+        manager = _Fixture().manager(scope_claims=["extra"], group_claims=["groups"])
+
+        scopes = manager.build_scopes(
+            claims={
+                "groups": ["g1", "s1"],
+                "extra": "e1 s2 g1",
+                "scp": ["s2", "p1"],
+                "scope": "s1 s2 s3",
+            }
+        )
+
+        assert scopes == ["s1", "s2", "s3", "p1", "e1", "g1"]
+
+    def test_a_group_claim_value_is_one_scope_even_when_it_contains_no_space_separated_parts(self) -> None:
+        manager = _Fixture().manager(group_claims=["groups"])
+
+        assert manager.build_scopes(claims={"groups": ["team/admins", "team/readers"]}) == [
+            "team/admins",
+            "team/readers",
+        ]
+
+    def test_a_group_claim_given_as_one_string_is_split_on_spaces(self) -> None:
+        manager = _Fixture().manager(group_claims=["groups"])
+
+        assert manager.build_scopes(claims={"groups": "team/admins team/readers"}) == ["team/admins", "team/readers"]
+
+    def test_a_claim_that_is_not_configured_is_never_read(self) -> None:
+        manager = _Fixture().manager(scope_claims=["extra"])
+
+        assert manager.build_scopes(claims={"roles": ["admin/*.*"], "permissions": "admin/*.*"}) == []
+
+    @pytest.mark.parametrize(
+        ("prefixes", "scope", "expected"),
+        [
+            (["fhir/"], "fhir/user/chat.read", "user/chat.read"),
+            (["fhir/"], "user/chat.read", "user/chat.read"),
+            (["fhir/"], "FHIR/user/chat.read", "FHIR/user/chat.read"),
+            (["fhir/"], "xfhir/user/chat.read", "xfhir/user/chat.read"),
+            (["fhir/", "fhir/user/"], "fhir/user/chat.read", "user/chat.read"),
+            (["fhir/user/", "fhir/"], "fhir/user/chat.read", "chat.read"),
+            (["fhir/"], "fhir/fhir/user/chat.read", "fhir/user/chat.read"),
+        ],
+        ids=[
+            "stripped",
+            "no-match",
+            "case-sensitive",
+            "not-a-prefix",
+            "first-listed-wins",
+            "longer-first",
+            "once-only",
+        ],
+    )
+    def test_prefix_stripping_is_exact_case_sensitive_and_applied_once(
+        self, prefixes: list[str], scope: str, expected: str
+    ) -> None:
+        manager = _Fixture().manager(scope_remove_prefixes=prefixes)
+
+        assert manager.build_scopes(claims={"scope": scope}) == [expected]
+
+    def test_prefix_stripping_applies_to_scope_claims_and_group_claims_alike(self) -> None:
+        manager = _Fixture().manager(scope_claims=["extra"], group_claims=["groups"], scope_remove_prefixes=["fhir/"])
+
+        scopes = manager.build_scopes(claims={"extra": "fhir/a.read", "groups": ["fhir/team"]})
+
+        assert scopes == ["a.read", "team"]
+
+    def test_a_scope_equal_to_a_removed_prefix_never_elevates_a_caller(self) -> None:
+        manager = _Fixture().manager(scope_remove_prefixes=["fhir/"])
+        scopes = manager.build_scopes(claims={"scope": "fhir/ fhir/user/other.read"})
+
+        access = resolve_admin_access(
+            scopes=scopes,
+            admin_scopes=["admin/*.*"],
+            reader_scopes=["user/chat.read"],
+            clients=ClientSlugResolver.from_client_keys(clients={"Alpha": "synthetic-key-alpha"}),
+        )
+
+        assert access.tier is not AdminTier.ADMIN
+        assert access.tier is None
+
+    def test_patient_scope_from_any_claim_reaches_the_decision_and_denies(self) -> None:
+        manager = _Fixture().manager(group_claims=["groups"])
+        scopes = manager.build_scopes(claims={"scope": "admin/*.*", "groups": ["patient/*.read"]})
+
+        access = resolve_admin_access(
+            scopes=scopes,
+            admin_scopes=["admin/*.*"],
+            reader_scopes=["user/chat.read"],
+            clients=ClientSlugResolver(),
+        )
+
+        assert access.denial_reason is DenialReason.PATIENT_SCOPE
 
 
 class TestBuildCacheKey:
