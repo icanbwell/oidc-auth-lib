@@ -200,3 +200,21 @@ def test_a_reader_scope_overlapping_an_administrator_scope_through_the_alias_is_
         validate_reader_configuration(
             reader_scopes=[reader_scope], admin_scopes=[admin_scope], client_keys_raw=VALID_KEYS
         )
+
+
+@pytest.mark.parametrize(
+    ("reader_scope", "admin_scope"),
+    [
+        # A dotless scope has no wildcard meaning, so ``system/`` is never read as ``user/`` for it.
+        ("system/reader", "user/reader"),
+        ("user/reader", "system/reader"),
+        # ``scope_covers`` aliases only an exact lowercase ``system`` context.
+        ("System/chat.read", "user/chat.read"),
+        ("user/chat.read", "System/chat.read"),
+        ("SYSTEM/chat.read", "user/chat.read"),
+    ],
+)
+def test_scopes_that_can_never_cover_each_other_are_not_refused_as_an_overlap(
+    reader_scope: str, admin_scope: str
+) -> None:
+    validate_reader_configuration(reader_scopes=[reader_scope], admin_scopes=[admin_scope], client_keys_raw=VALID_KEYS)

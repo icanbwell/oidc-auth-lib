@@ -11,7 +11,13 @@ from oidcauthlib.authorization.client_keys import (
     parse_client_keys_strict,
 )
 from oidcauthlib.authorization.client_slugs import ACCESS_SCOPE_PREFIX, WILDCARD_SLUG
-from oidcauthlib.authorization.scopes import PATIENT_SCOPE_PREFIX, has_blank_scope, normalize_scope
+from oidcauthlib.authorization.scopes import (
+    PATIENT_SCOPE_PREFIX,
+    _canonical_context,
+    _split_scope,
+    has_blank_scope,
+    normalize_scope,
+)
 
 # Scopes every token carries; as a reader requirement they would admit everyone.
 GENERIC_SCOPES = frozenset({"openid", "profile", "email", "address", "phone", "offline_access", "groups"})
@@ -26,9 +32,17 @@ def _is_ordinary_caller_scope(scope: str) -> bool:
 
 
 def _aliased(*, scope: str) -> str:
-    """The normalized scope with a leading ``system/`` read as ``user/``."""
-    normalized = normalize_scope(scope=scope)
-    return "user/" + normalized.removeprefix("system/") if normalized.startswith("system/") else normalized
+    """The scope with its context read as ``scope_covers`` reads it: an exact, lowercase ``system`` is ``user``.
+
+    Only a ``context/resource.action`` scope is aliased, and nothing is trimmed or case-folded, so a dotless
+    ``system/admin`` or a ``System/chat.read`` is returned unchanged. That keeps the overlap check from refusing
+    a configuration whose scopes can never cover each other at runtime.
+    """
+    parts = _split_scope(scope=scope)
+    if parts is None:
+        return scope
+    context, resource, action = parts
+    return f"{_canonical_context(context=context)}/{resource}.{action}"
 
 
 class ReaderConfigurationError(ValueError):
@@ -95,10 +109,11 @@ def validate_reader_configuration(
     # ``system/`` and ``user/`` are interchangeable when covering a reader scope, so an overlap is
     # judged on the aliased form. An exact ``system/<resource>.<action>`` reader scope is accepted:
     # it names one permission, held by user/ and system/ callers alike. A wildcard one is refused below.
-    admin_normalized = {_aliased(scope=scope) for scope in admins}
+    admin_normalized = {normalize_scope(scope=scope) for scope in admins}
+    admin_aliased = {normalize_scope(scope=_aliased(scope=scope)) for scope in admins}
     for scope in readers:
         normalized = normalize_scope(scope=scope)
-        if _aliased(scope=scope) in admin_normalized:
+        if normalized in admin_normalized or normalize_scope(scope=_aliased(scope=scope)) in admin_aliased:
             raise ReaderConfigurationError("a reader scope overlaps an administrator scope")
         if normalized.startswith(ACCESS_SCOPE_PREFIX) or normalized.startswith(PATIENT_SCOPE_PREFIX):
             raise ReaderConfigurationError(
