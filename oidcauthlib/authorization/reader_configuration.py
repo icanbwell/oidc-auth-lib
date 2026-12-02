@@ -13,10 +13,10 @@ from oidcauthlib.authorization.client_keys import (
 from oidcauthlib.authorization.client_slugs import ACCESS_SCOPE_PREFIX, WILDCARD_SLUG
 from oidcauthlib.authorization.scopes import (
     PATIENT_SCOPE_PREFIX,
-    _canonical_context,
-    _split_scope,
+    canonical_context,
     has_blank_scope,
     normalize_scope,
+    split_scope,
 )
 
 # Scopes every token carries; as a reader requirement they would admit everyone.
@@ -38,11 +38,11 @@ def _aliased(*, scope: str) -> str:
     ``system/admin`` or a ``System/chat.read`` is returned unchanged. That keeps the overlap check from refusing
     a configuration whose scopes can never cover each other at runtime.
     """
-    parts = _split_scope(scope=scope)
+    parts = split_scope(scope=scope)
     if parts is None:
         return scope
     context, resource, action = parts
-    return f"{_canonical_context(context=context)}/{resource}.{action}"
+    return f"{canonical_context(context=context)}/{resource}.{action}"
 
 
 class ReaderConfigurationError(ValueError):

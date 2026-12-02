@@ -93,12 +93,12 @@ USER_CONTEXT = "user"
 SYSTEM_CONTEXT = "system"
 
 
-def _canonical_context(*, context: str) -> str:
+def canonical_context(*, context: str) -> str:
     """``system`` read as ``user`` (exact, case-sensitive); every other context unchanged."""
     return USER_CONTEXT if context == SYSTEM_CONTEXT else context
 
 
-def _split_scope(*, scope: str) -> tuple[str, str, str] | None:
+def split_scope(*, scope: str) -> tuple[str, str, str] | None:
     """``context/resource.action`` as ``(context, resource, action)``; ``None`` for any other shape.
 
     A scope without a ``/`` or a ``.`` after it, with an empty part, or with a second ``/``
@@ -137,7 +137,7 @@ def scope_covers(*, held: str, required: str) -> bool:
     """
     if held == required:
         return True
-    held_parts, required_parts = _split_scope(scope=held), _split_scope(scope=required)
+    held_parts, required_parts = split_scope(scope=held), split_scope(scope=required)
     if held_parts is None or required_parts is None:
         return False
     held_context, held_resource, held_action = held_parts
@@ -145,7 +145,7 @@ def scope_covers(*, held: str, required: str) -> bool:
     if WILDCARD in required_resource or WILDCARD in required_action:
         return False
     return (
-        _canonical_context(context=held_context) == _canonical_context(context=required_context)
+        canonical_context(context=held_context) == canonical_context(context=required_context)
         and held_context != WILDCARD
         and held_resource in (WILDCARD, required_resource)
         and held_action in (WILDCARD, required_action)

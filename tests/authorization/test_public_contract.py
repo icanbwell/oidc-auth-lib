@@ -21,6 +21,7 @@ from oidcauthlib.authorization import (
     slug_from_access_scope,
     validate_reader_configuration,
 )
+from oidcauthlib.authorization.client_slugs import ACCESS_SCOPE_SUFFIXES
 
 EXPECTED_ALL = {
     "AdminAccess",
@@ -65,6 +66,10 @@ def test_every_public_function_takes_its_documented_parameters_by_keyword_only(
 
     assert list(signature.parameters) == parameters
     assert all(parameter.kind is inspect.Parameter.KEYWORD_ONLY for parameter in signature.parameters.values())
+
+
+def test_access_scope_suffixes_are_pinned() -> None:
+    assert ACCESS_SCOPE_SUFFIXES == (".*", ".read")
 
 
 def test_allow_all_tenants_defaults_to_true() -> None:

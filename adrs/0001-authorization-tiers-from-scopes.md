@@ -1,7 +1,7 @@
 # 0001. Administrator and tenant-reader tiers from OAuth scopes
 
 - Status: proposed. No Tech Design Review is required, decided by Imran Qureshi (BAI-1945). Scope: this package moves scope-to-tier logic that services already run into one shared, tested place. It adds no service, datastore, event, FHIR resource usage or client-facing API, and it changes no existing behavior, with two exceptions. The BAI-2105 amendment below changes reader-tier outcomes (a held `user/*.*`, `user/*.read` or `user/chat.*` now satisfies a required `user/chat.read`, and any reader scope containing `*` is refused at startup). The BAI-2168 amendment below changes behavior too: `allow_all_tenants` defaults to `True`; `user/` and `system/` are interchangeable for reader scopes; `access/<slug>.read` selects tenants like `access/<slug>.*`; slugs with padding or non-printing characters select nothing; `OidcUserInfoManager` splits scope claims on the space character only (and its cache version moves to 2); and the `patient/` deny also looks inside whitespace- and comma-separated pieces. The BAI-2105 amendment is an owner decision (Imran Qureshi, 2026-12-01); the BAI-2168 amendment is an owner decision recorded below. The owner's position is that it is not a new pattern: the FHIR server already treats `user/*.*` and `user/*.read` as covering scopes (security guide section 5.1, implemented in `evaluateResourceTypeScopeMatch` in `src/operations/security/scopesValidator.js`), so a Tech Design Review for a pattern new to the org does not apply. No design review and no EA waiver is recorded for either amendment, and none is claimed. No EA review was held and no EA approval is claimed. A change beyond that scope needs its own review. The scope convention it builds on is documented in the [FHIR server security guide](https://github.com/icanbwell/fhir-server/blob/main/readme/security.md), section 5.
-- Ticket: BAI-1945. Amendment BAI-2168 (fhir-server scope pattern: `system/` alias, `access/*.*` all tenants by default): owner decision, Imran Qureshi, 2026-12-01. The owner decided that no Tech Design Review is needed for it, because the FHIR server already implements this scope behavior; no EA waiver is recorded for it, and none is claimed.
+- Ticket: BAI-1945. Amendment BAI-2168 (fhir-server scope pattern: `system/` alias, `access/*.*` all tenants by default): owner decision, Imran Qureshi, 2026-12-02. The owner decided that no Tech Design Review is needed for it, because the FHIR server already implements this scope behavior; no EA waiver is recorded for it, and none is claimed.
 
 ## Context and problem statement
 
@@ -62,10 +62,19 @@ Option 2. `resolve_admin_access` takes scopes, the all-of administrator and read
 
 ### Amendment BAI-2168: follow fhir-server's scope pattern
 
-- Decision owner: Imran Qureshi, 2026-12-01. Reference: the FHIR server security guide (`readme/security.md`,
+- Decision owner: Imran Qureshi, 2026-12-02. Reference: the FHIR server security guide (`readme/security.md`,
   section 5) and `src/operations/security/scopesManager.js`. The owner decided that no Tech Design Review is needed, because the FHIR server already implements this scope behavior (including the wildcard access code); no EA waiver is recorded.
-- Options considered: (1) the full pattern (chosen); (2) the `system/` alias only, keeping `access/*.*` opt-in;
-  (3) document the difference and change nothing.
+- Options considered:
+  1. The full pattern (chosen). Consequence: the library matches the FHIR server, so one token behaves the same at
+     both gates. A service that omits `allow_all_tenants` gets all-tenant reader access for `access/*.*` and
+     `access/*.read`, and `system/` holders pass the reader gate; each service must pass `allow_all_tenants=False`
+     to stay narrow.
+  2. The `system/` alias only, keeping `access/*.*` opt-in. Consequence: a caller that omits the keyword stays
+     narrow, but the library differs from the FHIR server on the wildcard access code, and every service that wants
+     the server's behavior must opt in and carry that decision in its own config.
+  3. Document the difference and change nothing. Consequence: no behavior change and no consumer impact, but
+     backend-services tokens (`system/`) and wildcard access scopes keep being refused here while the FHIR server
+     accepts them, so services work around the gap locally.
 - What changed:
   - `user/` and `system/` (the SMART v2 name for backend services) are interchangeable when a held scope covers a
     reader scope, in both directions: held `system/*.*` or `system/chat.read` satisfies required `user/chat.read`, and
