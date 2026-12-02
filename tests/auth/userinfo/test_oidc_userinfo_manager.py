@@ -16,7 +16,13 @@ from oidcauthlib.auth.well_known_configuration.well_known_configuration_cache_re
 from oidcauthlib.auth.well_known_configuration.well_known_configuration_manager import (
     WellKnownConfigurationManager,
 )
-from oidcauthlib.authorization import AdminTier, ClientSlugResolver, DenialReason, resolve_admin_access
+from oidcauthlib.authorization import (
+    AdminTier,
+    ClientSlugResolver,
+    DenialReason,
+    has_patient_scope,
+    resolve_admin_access,
+)
 
 ISSUER = "https://issuer.example.com"
 USERINFO_URL = f"{ISSUER}/userinfo"
@@ -173,6 +179,97 @@ class TestBuildScopes:
             "/okta/team/admins",
             "solo",
         ]
+
+    @pytest.mark.parametrize(
+        "claims, expected",
+        [
+            ({"groups": ["Support user/chat.read"]}, ["Support user/chat.read"]),
+            ({"groups": ["Support  user/chat.read", "x\ty"]}, ["Support  user/chat.read", "x\ty"]),
+            ({"groups": ["admins", "  ", ""]}, ["admins"]),
+            ({"groups": "   "}, []),
+            ({"groups": 7}, []),
+        ],
+    )
+    def test_a_group_name_with_spaces_is_one_scope_and_never_grants_the_scope_inside_it(
+        self, claims: dict[str, Any], expected: list[str]
+    ) -> None:
+        manager = _Fixture().manager(group_claims=["groups"])
+
+        assert manager.build_scopes(claims=claims) == expected
+
+    @pytest.mark.parametrize(
+        "claims",
+        [
+            {"groups": ["fhir/prod/admin", " fhir/prod/patient/x.read"]},
+            {"groups": ["fhir/prod/admin", "Ops fhir/prod/patient/x.read"]},
+            {"groups": ["fhir/prod/admin", "Ops,fhir/prod/patient/x.read"]},
+            {"groups": ["fhir/prod/admin", "Ops\tfhir/prod/patient/x.read"]},
+            {"scope": "fhir/prod/admin fhir/prod/openid,fhir/prod/patient/x.read"},
+        ],
+    )
+    def test_a_prefixed_patient_scope_hidden_in_one_item_still_denies_after_prefix_stripping(
+        self, claims: dict[str, Any]
+    ) -> None:
+        manager = _Fixture().manager(scope_claims=[], group_claims=["groups"], scope_remove_prefixes=["fhir/prod/"])
+
+        scopes = manager.build_scopes(claims=claims)
+        access = resolve_admin_access(
+            scopes=scopes,
+            admin_scopes=["admin"],
+            reader_scopes=["user/chat.read"],
+            clients=ClientSlugResolver.from_client_keys(clients={"Alpha": "synthetic-key"}),
+        )
+
+        assert has_patient_scope(scopes=scopes)
+        assert access.denial_reason is DenialReason.PATIENT_SCOPE
+
+    def test_prefix_stripping_keeps_an_item_with_separators_whole_and_never_grants_a_piece_of_it(self) -> None:
+        manager = _Fixture().manager(group_claims=["groups"], scope_remove_prefixes=["fhir/prod/"])
+
+        scopes = manager.build_scopes(claims={"groups": ["Ops fhir/prod/admin", "  fhir/prod/user/chat.read  "]})
+
+        assert scopes == ["Ops admin", "user/chat.read"]
+
+    def test_a_scope_claim_still_splits_on_spaces_while_a_group_claim_does_not(self) -> None:
+        manager = _Fixture().manager(scope_claims=["custom:scope"], group_claims=["groups"])
+
+        scopes = manager.build_scopes(claims={"custom:scope": "a b", "groups": ["c d"]})
+
+        assert scopes == ["a", "b", "c d"]
+
+    def test_a_group_claim_given_as_one_string_is_still_split_on_spaces(self) -> None:
+        # Known residual (ADR 0001, amendment BAI-2181): a bare string has no item boundaries, so a single group
+        # whose name holds a space is split. Providers must send groups as a list. If this behavior changes, update
+        # the ADR and docs/security.md with it.
+        manager = _Fixture().manager(group_claims=["groups"])
+
+        scopes = manager.build_scopes(claims={"groups": "Support user/chat.read"})
+
+        assert scopes == ["Support", "user/chat.read"]
+
+    @pytest.mark.parametrize(
+        "item, expected",
+        [
+            (" admin ", ["admin"]),  # no-break space padding is trimmed
+            (" admin ", ["admin"]),  # em space padding is trimmed
+            ("\nadmin\r\n", ["admin"]),  # line breaks are trimmed
+            ("​admin", ["​admin"]),  # zero-width space is not whitespace: stays a different scope
+            ("ad min", ["ad min"]),  # inner no-break space is not a separator or a trim
+        ],
+    )
+    def test_group_item_padding_is_trimmed_but_only_whitespace_and_only_at_the_ends(
+        self, item: str, expected: list[str]
+    ) -> None:
+        manager = _Fixture().manager(group_claims=["groups"])
+
+        assert manager.build_scopes(claims={"groups": [item]}) == expected
+
+    def test_a_group_item_padded_with_unicode_whitespace_does_not_hide_a_patient_scope(self) -> None:
+        manager = _Fixture().manager(group_claims=["groups"])
+
+        scopes = manager.build_scopes(claims={"groups": ["admin", " patient/x.read "]})
+
+        assert has_patient_scope(scopes=scopes)
 
     def test_scp_as_string(self) -> None:
         assert _Fixture().manager().build_scopes(claims={"scp": "one two"}) == [

@@ -97,7 +97,8 @@ Option 2. `resolve_admin_access` takes scopes, the all-of administrator and read
   - Scopes are separated by the space character only: `OidcUserInfoManager` no longer splits claim values on commas
     or on other whitespace (RFC 6749; the FHIR server splits on single spaces). A value such as `a,b` stays one
     scope. Tabs and newlines are not separators, to match the FHIR server; empty pieces are dropped. This applies to
-    the `scope`, `scp`, configured scope claims and group claims. The userinfo scope cache version was bumped from 1 to
+    the `scope`, `scp` and configured scope claims, and to a group claim given as one string; a group claim given as a
+    list is taken item by item (see amendment BAI-2181). The userinfo scope cache version was bumped from 1 to
     2 so entries built by the earlier comma-splitting parser are not reused after upgrade.
   - A slug must be clean: the raw text between `access/` and the suffix must equal its own `strip()`, contain no
     whitespace character and be printable. `access/\t*.*`, `access/ a.read` and `access/a\u200b.read` select nothing,
@@ -116,6 +117,33 @@ Option 2. `resolve_admin_access` takes scopes, the all-of administrator and read
   `access/*.*` becomes an all-tenant reader in a service that does not pass `allow_all_tenants=False`. A service that
   passes `False` is unaffected until it changes that setting; changing it is what widens that service. Before a
   service stops passing `False`, check which callers hold both a reader scope and `access/*.*`.
+
+### Amendment BAI-2181: group-claim list items are whole scopes
+
+- Origin: a security review of the BAI-2168 package (#83). This is a fix, not a design choice: the
+  `OidcUserInfoManager` docstring already said group values are "taken whole as scopes", but the code split every
+  list item on spaces. Direction: narrowing. No owner decision or design review is claimed or needed beyond the
+  BAI-2168 record above.
+- Problem: a group named `Support user/chat.read` produced the scope `user/chat.read`, so the name of a group
+  granted a reader scope.
+- What changed (`OidcUserInfoManager.build_scopes`):
+  - Each non-blank item of a group claim given as a list is one scope, trimmed. It is not split on spaces. A group
+    whose name contains a space stays one scope that no exact or wildcard requirement matches (`scope_covers`
+    compares the whole string).
+  - A group claim given as one string has no item boundaries and is still split on the space character, like
+    `scope`. An existing test pins this. Residual: if an identity provider sends a single group as a bare string,
+    a group name with a space is still split. Services should configure the provider to send groups as a list.
+  - Non-string and blank items are ignored.
+  - Prefix removal (`scope_remove_prefixes`) is applied to each whitespace- or comma-separated piece of a scope and
+    keeps the separators, so a scope with a separator stays one scope (`Ops fhir/prod/admin` becomes
+    `Ops admin`) and is never turned into a grant. A scope with no separator is the plain prefix strip, as before.
+  - The `patient/` deny is unchanged and still looks inside such a scope piece by piece, after prefix removal, so
+    `Ops fhir/prod/patient/x.read` still denies when `fhir/prod/` is a removed prefix.
+- Consequence: a deployment that relied on a group list item holding several space-separated scopes loses those
+  grants and must issue them as separate items or in the `scope` claim. Minor release item with the BAI-2168 changes.
+- Tests: `tests/auth/userinfo/test_oidc_userinfo_manager.py` (group names with spaces, hidden prefixed `patient/`
+  scopes, prefix stripping) and `tests/authorization/test_security_invariants.py` (every subset of a 12-scope
+  universe against an independent oracle).
 
 #### Differences from the FHIR server that are deliberate
 
