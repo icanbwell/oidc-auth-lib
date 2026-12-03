@@ -24,7 +24,7 @@ from oidcauthlib.authorization.scopes import has_patient_scope
 ISSUER = "https://issuer.example.com"
 USERINFO_URL = f"{ISSUER}/userinfo"
 COLLECTION = "oidc-user-info-cache"
-KEY = "oidc-userinfo-scopes:https%3A%2F%2Fissuer.example.com:client-a:user-1|v2"
+KEY = "oidc-userinfo-scopes:https%3A%2F%2Fissuer.example.com:client-a:user-1|v3"
 
 
 def _auth_config(
@@ -491,7 +491,7 @@ class TestBuildCacheKey:
     def test_missing_client_id_is_an_empty_segment(self) -> None:
         assert (
             OidcUserInfoManager.build_cache_key(issuer="i", client_id=None, subject="user-1")
-            == "oidc-userinfo-scopes:i::user-1|v2"
+            == "oidc-userinfo-scopes:i::user-1|v3"
         )
 
     @pytest.mark.parametrize("issuer", [None, ""])
@@ -648,7 +648,7 @@ class TestGetScopes:
         scopes = await fx.manager().get_scopes_from_user_info_async(access_token=token)
         assert scopes == ["openid", "access/*.*", "team/admins"]
         assert await fx.store.get(KEY, collection=COLLECTION) == {
-            "cache_version": 2,
+            "cache_version": 3,
             "client_id": None,
             "value": {"scopes": ["access/*.*", "team/admins"]},
         }
@@ -678,7 +678,7 @@ class TestGetScopes:
         await fx.store.put(
             KEY,
             {
-                "cache_version": 2,
+                "cache_version": 3,
                 "client_id": None,
                 "value": {"scopes": ["x/y"]},
                 "extra": 1,
@@ -692,9 +692,9 @@ class TestGetScopes:
         "raw",
         [
             {"unexpected": "shape"},
-            {"cache_version": 2, "client_id": None, "value": {}},
-            {"cache_version": 2, "client_id": None, "value": {"scopes": "a"}},
-            {"cache_version": 2, "client_id": None, "value": {"scopes": [1]}},
+            {"cache_version": 3, "client_id": None, "value": {}},
+            {"cache_version": 3, "client_id": None, "value": {"scopes": "a"}},
+            {"cache_version": 3, "client_id": None, "value": {"scopes": [1]}},
         ],
     )
     async def test_invalid_entry_is_refetched_and_overwritten_without_logging_the_subject(
@@ -713,14 +713,24 @@ class TestGetScopes:
         assert "invalid" in caplog.text
         assert "user-1" not in caplog.text
 
-    async def test_other_cache_version_is_a_miss(self) -> None:
+    @pytest.mark.parametrize("old_version", [1, 2])
+    async def test_an_entry_written_by_an_older_parser_is_never_read(self, old_version: int) -> None:
+        # Version 2 entries were written by the 3.x parser, which split a list item of ``scope`` on spaces;
+        # they can hold grants the current parser no longer produces, so the key moved to v3.
         fx = _Fixture()
         await fx.store.put(
-            KEY.replace("|v2", "|v1"),
-            {"cache_version": 1, "client_id": None, "value": {"scopes": ["stale"]}},
+            KEY.replace("|v3", f"|v{old_version}"),
+            {"cache_version": old_version, "client_id": None, "value": {"scopes": ["stale/grant.read"]}},
             collection=COLLECTION,
         )
-        assert "access/*.*" in await fx.manager().get_scopes_from_user_info_async(access_token=_token())
+
+        scopes = await fx.manager().get_scopes_from_user_info_async(access_token=_token())
+
+        assert "stale/grant.read" not in scopes
+        assert "access/*.*" in scopes
+
+    def test_the_cache_version_is_3_after_the_parser_stopped_splitting_list_items(self) -> None:
+        assert OidcUserInfoManager.CACHE_VERSION == 3
 
     async def test_token_without_subject_is_not_cached(self) -> None:
         fx = _Fixture()
@@ -793,7 +803,7 @@ class TestGetScopes:
         claims = {"sub": "a@example.com", "uid": "00u1", "client_id": "client-a", "iss": ISSUER}
         await manager.get_scopes_from_user_info_async(access_token=_token(claims=claims))
         assert await fx.store.keys(collection=COLLECTION) == [
-            "oidc-userinfo-scopes:https%3A%2F%2Fissuer.example.com:client-a:00u1|v2"
+            "oidc-userinfo-scopes:https%3A%2F%2Fissuer.example.com:client-a:00u1|v3"
         ]
         assert await manager.get_scopes_from_user_info_async(access_token=_token(claims=claims)) == ["access/*.*"]
         assert len(fx.requests) == 1

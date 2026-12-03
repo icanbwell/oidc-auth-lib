@@ -68,7 +68,9 @@ from oidcauthlib.authorization.scopes import (
     USER_CONTEXT,
     WILDCARD,
     has_admin_scopes,
+    has_blank_scope,
     has_patient_scope,
+    normalize_scope,
     scope_covers,
 )
 
@@ -174,19 +176,73 @@ def _held_scopes(*, scopes: Iterable[object]) -> tuple[str, ...]:
     return held
 
 
+# Scopes every OIDC token carries, so an admin set made only of them would make every caller an administrator.
+GENERIC_SCOPES = frozenset({"openid", "profile", "email", "address", "phone", "offline_access", "groups"})
+_ACCESS_SCOPE_PREFIX = "access/"
+
+
+class AdminScopesConfigurationError(ValueError):
+    """``admin_scopes`` cannot define an administrator. The message names the problem, never a scope value."""
+
+
+def _admin_scopes_problem(*, admin_scopes: Iterable[object]) -> str | None:
+    """Why ``admin_scopes`` cannot define an administrator, or ``None`` when it is empty or usable.
+
+    An empty set means no administrator and is not a problem. These are problems: not an iterable of scope
+    strings (a bare ``str`` or ``bytes`` would be read as one-character scopes); a blank, non-printing, padded or
+    non-string entry; any entry starting with ``access/`` (every service and client-credentials token carries
+    ``access/*.*``, so such a set would make ordinary callers unrestricted administrators); and a set made only of
+    generic OIDC scopes such as ``openid``. These are the refusals ``validate_reader_configuration`` made in 3.x.
+    """
+    if isinstance(admin_scopes, str | bytes):
+        return "admin scopes must be a sequence of scope strings, not a single string"
+    required: tuple[object, ...] = tuple(admin_scopes)
+    if not required:
+        return None
+    names = tuple(scope for scope in required if isinstance(scope, str))
+    if len(names) != len(required) or has_blank_scope(scopes=names):
+        return "an admin scope is blank, not a string or not printable"
+    if any(scope != scope.strip() for scope in names):
+        return "an admin scope has surrounding whitespace"
+    normalized = tuple(normalize_scope(scope=scope) for scope in names)
+    if any(scope.startswith(_ACCESS_SCOPE_PREFIX) for scope in normalized):
+        return "an admin scope starts with 'access/': every service token carries the wildcard access scope"
+    if all(scope in GENERIC_SCOPES for scope in normalized):
+        return "every admin scope is a generic scope that every token carries"
+    return None
+
+
+def validate_admin_scopes(*, admin_scopes: Iterable[str]) -> None:
+    """Fail fast at startup when ``admin_scopes`` is misconfigured (it would otherwise silently admit nobody).
+
+    ``check_access`` and ``allowed_tenants`` apply the same rules on every call and never raise: an unusable set
+    admits nobody as administrator. Call this once when the service starts so a bad setting is found immediately.
+    An empty set is valid (no administrator).
+
+    Raises:
+        AdminScopesConfigurationError: when the set is not an iterable of scope strings, has a blank, padded or
+            non-string entry, has an entry starting with ``access/``, or is made only of generic scopes.
+    """
+    try:
+        problem = _admin_scopes_problem(admin_scopes=admin_scopes)
+    except TypeError as error:
+        raise AdminScopesConfigurationError("admin scopes must be an iterable of scope strings") from error
+    if problem is not None:
+        raise AdminScopesConfigurationError(problem)
+
+
 def _is_administrator(*, held: tuple[str, ...], admin_scopes: Iterable[object]) -> bool:
     """True when ``admin_scopes`` is a usable, non-empty list and every entry is held exactly (``has_admin_scopes``).
 
-    An empty list, or one with a blank, padded or non-string entry, admits nobody; so does a bare ``str`` or
-    ``bytes`` (it would be read as one-character scopes) or anything that is not an iterable of scopes.
+    An empty list, or one that ``validate_admin_scopes`` would refuse (a blank, padded or non-string entry, an
+    ``access/`` entry, or only generic scopes), admits nobody; so does a bare ``str`` or ``bytes`` (it would be read
+    as one-character scopes) or anything that is not an iterable of scopes.
     """
-    if isinstance(admin_scopes, str | bytes):
-        return False
     try:
-        required = tuple(admin_scopes)
-        names = tuple(entry for entry in required if isinstance(entry, str))
-        if len(names) != len(required) or any(name != name.strip() for name in names):
+        required = tuple(admin_scopes) if not isinstance(admin_scopes, str | bytes) else ()
+        if not required or _admin_scopes_problem(admin_scopes=required) is not None:
             return False
+        names = tuple(entry for entry in required if isinstance(entry, str))
         return has_admin_scopes(scopes=held, required_scopes=names)
     except Exception as error:  # noqa: BLE001 - never raise on caller input; unusable admin scopes admit nobody
         _log_failed_closed(what="admin scopes", error=error)

@@ -32,7 +32,7 @@ scopes = await manager.get_scopes_from_user_info_async(access_token=token)
   its client id. A token matching no provider raises `ValueError`; it is never sent to another provider.
 - **Subject check:** for a token that has a `sub`, the userinfo response must carry the same `sub`
   (OIDC Core 5.3.2); a missing or different one raises `ValueError` and nothing is cached.
-- **Cache** key is `oidc-userinfo-scopes:<issuer>:<client_id>:<sub>|v2` with each segment percent-encoded
+- **Cache** key is `oidc-userinfo-scopes:<issuer>:<client_id>:<sub>|v3` with each segment percent-encoded
   (so values containing `:` cannot collide, and two providers never share an entry); only the
   userinfo-derived scopes are stored, never the userinfo response. The token's own scopes are re-derived on every call. A token without
   `sub` or without an issuer, or an empty scope list, is not cached. Changes to a user's entitlements are visible after at most
@@ -146,7 +146,7 @@ selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clien
 | `DenialReason` (`NOT_A_READER`, `NO_ACCESS_SCOPE`, `UNMAPPED_ACCESS_SCOPE`) | `AccessDenialReason` (`MISSING_SCOPE`, `TENANT_NOT_SELECTED`, `UNKNOWN_TENANT`, `PATIENT_SCOPE`) |
 | `has_admin_scopes(scopes, required_scopes)` | **unchanged and kept** (exact all-of match, no wildcard, no `system/` alias); use it for admin routes that name no tenant. Do not replace it with `scopes_satisfy`, which widens (wildcards and the `system/` alias satisfy a concrete scope) and has no `patient/` deny unless `deny_scope_prefixes=["patient/"]` is passed |
 | `has_reader_scopes` (module `scopes`) | `scopes_satisfy`, or `scope_covers` from `oidcauthlib.authorization.scopes` |
-| `validate_reader_configuration`, `ReaderConfigurationError` | none: reader scope configuration is gone and the admin scopes are validated on every call (a blank, padded or non-string entry admits nobody); validate the client mapping with `parse_client_keys_strict` |
+| `validate_reader_configuration`, `ReaderConfigurationError` | `oidcauthlib.authorization.access.validate_admin_scopes` (raises `AdminScopesConfigurationError`) for the admin scope set, called once at startup; reader scope configuration is gone; validate the client mapping with `parse_client_keys_strict`. `check_access` and `allowed_tenants` apply the same rules on every call and never raise: an admin set that has a blank, padded or non-string entry, any `access/` entry, or only generic OIDC scopes (`openid`, `profile`, ...) admits nobody as administrator (3.x refused these at startup, because every service token carries `access/*.*` and every token carries `openid`) |
 | consumers' own claim parsers | `scopes_from_claims` |
 | `allow_all_tenants` default (3.5.0: `True`) | required keyword; **every consumer pins `False` today, keep passing `False`** |
 

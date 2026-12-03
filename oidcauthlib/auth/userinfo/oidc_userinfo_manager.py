@@ -57,7 +57,7 @@ class OidcUserInfoManager:
     - Scopes are derived the way fhir-server-ui's ``jwtParser`` does: the ``scope`` claim (plus ``scp``,
       which Okta uses), the claims named in ``scope_claims``, and each claim named in ``group_claims``
       with its values taken whole as scopes. A list item of ``scope``, ``scp`` or a configured scope claim is one scope, taken whole
-      (never split on spaces), exactly as ``oidcauthlib.authorization.scopes_from_claims`` does. Scopes are separated by the space character only (RFC 6749, as in the
+      (never split on spaces), exactly as ``oidcauthlib.authorization.claims.scopes_from_claims`` does. Scopes are separated by the space character only (RFC 6749, as in the
       FHIR server); commas, tabs and newlines do not separate grants, the result is
       de-duplicated, and ``scope_remove_prefixes`` are stripped (first match wins). Dropping those separators
       narrows what is parsed as grants; the ``patient/`` deny in ``oidcauthlib.authorization`` also looks inside
@@ -69,7 +69,9 @@ class OidcUserInfoManager:
       ``oidc-userinfo-scopes:<issuer>:<client_id>:<sub>|v<CACHE_VERSION>`` (each segment percent-encoded). The token's own scopes are always
       re-derived from the presented token, so a narrower token never inherits a broader cached set.
       Bumping ``CACHE_VERSION`` obsoletes every existing entry (it was bumped to 2 so entries built by the earlier
-      comma-splitting parser are not reused).
+      comma-splitting parser are not reused, and to 3 so entries built by the 3.x parser, which split a list item of
+      ``scope``, ``scp`` or a configured scope claim on spaces, are not reused: such an entry could still hold grants
+      the current parser no longer produces).
     - A token without ``sub`` or without an issuer is never cached: the key would be shared by every user of
       the client, or by every provider that issues tokens without ``iss``.
     - An empty scope list is never cached: it is also what an account with no scopes looks like, and
@@ -85,7 +87,7 @@ class OidcUserInfoManager:
     caller decides whether to fail closed or degrade.
     """
 
-    CACHE_VERSION = 2
+    CACHE_VERSION = 3
     _KEY_PREFIX = "oidc-userinfo-scopes"
 
     def __init__(

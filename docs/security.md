@@ -33,7 +33,7 @@ configured `group_claims`. It de-duplicates, then applies `scope_remove_prefixes
 and keeps the separators. A scope with a separator therefore stays one scope (`Ops fhir/prod/admin` becomes
 `Ops admin`) and is never turned into a grant.
 
-Userinfo scopes are cached per issuer, client id and user id (key version `CACHE_VERSION`, now 2). A cached entry
+Userinfo scopes are cached per issuer, client id and user id (key version `CACHE_VERSION`, now 3: version 2 entries were written by the 3.x parser, which split a list item of `scope` or `scp` on spaces, so they can hold grants the current parser no longer produces; the bump makes every service refetch once after upgrading instead of honoring those grants until `cache_ttl_seconds` expires). A cached entry
 outlives an entitlement change by up to `cache_ttl_seconds`. The token's own scopes are never cached.
 
 ## 3. The access decision (`check_access`, `allowed_tenants`)
