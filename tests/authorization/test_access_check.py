@@ -6,6 +6,7 @@ Synthetic scopes and client keys only. The oracle is written without calling the
 import itertools
 import logging
 from collections.abc import Callable, Iterator
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -39,6 +40,8 @@ UNIVERSE = [
     "access/gamma.write",
     "access/*.read",
     "access/*.*",
+    "access/*.write",
+    "system/*.write",
 ]
 
 
@@ -478,21 +481,32 @@ def test_non_string_entries_are_ignored_and_counted_in_one_warning_without_value
     assert [record.getMessage() for record in caplog.records] == ["Ignored 2 held scope entries that are not strings"]
 
 
-def test_a_failing_scope_iterator_denies_instead_of_raising() -> None:
+def test_a_failing_scope_iterator_denies_instead_of_keeping_the_scopes_read_so_far(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     def broken() -> Iterator[str]:
         yield "user/*.*"
-        raise RuntimeError("boom")
+        yield "access/alpha.*"
+        raise RuntimeError("boom synthetic-secret")
 
-    decision = check_access(
-        scopes=broken(),
-        tenant="key-alpha",
-        resource="chat",
-        action="read",
-        clients=_resolver(),
-        allow_all_tenants=False,
-    )
+    with caplog.at_level(logging.DEBUG):
+        decision = check_access(
+            scopes=broken(),
+            tenant="key-alpha",
+            resource="chat",
+            action="read",
+            clients=_resolver(),
+            allow_all_tenants=False,
+        )
+        selection = allowed_tenants(
+            scopes=broken(), resource="chat", action="read", clients=_resolver(), allow_all_tenants=False
+        )
 
-    assert decision.allowed is False
+    assert decision == AccessDecision(allowed=False, reason=AccessDenialReason.MISSING_SCOPE)
+    assert selection == TenantSelection(all_tenants=False, keys=frozenset())
+    assert [record.getMessage() for record in caplog.records] == [
+        "Failed closed: the scope list raised RuntimeError"
+    ] * 2
 
 
 def test_a_one_shot_scope_iterator_is_read_once() -> None:
@@ -546,17 +560,19 @@ def test_a_bad_action_denies_with_missing_scope_even_when_the_exact_string_is_he
     assert decision == AccessDecision(allowed=False, reason=AccessDenialReason.MISSING_SCOPE)
 
 
-def test_a_wildcard_request_is_not_satisfied_by_the_equal_wildcard_scope() -> None:
+@pytest.mark.parametrize(("resource", "action"), [("*", "*"), ("*", "read"), ("chat", "*")])
+def test_a_wildcard_request_is_not_satisfied_by_the_equal_wildcard_scope(resource: str, action: str) -> None:
+    # allow_all_tenants=True and a known tenant, so only the resource guard can produce MISSING_SCOPE.
     decision = check_access(
-        scopes=["user/*.*", "access/*.*"],
+        scopes=["user/*.*", f"user/{resource}.{action}", "access/*.*"],
         tenant="key-alpha",
-        resource="*",
-        action="*",
+        resource=resource,
+        action=action,
         clients=_resolver(),
-        allow_all_tenants=False,
+        allow_all_tenants=True,
     )
 
-    assert decision.allowed is False
+    assert decision == AccessDecision(allowed=False, reason=AccessDenialReason.MISSING_SCOPE)
 
 
 @pytest.mark.parametrize("tenant", [None, 5, b"key-alpha", ["key-alpha"]], ids=repr)
@@ -683,3 +699,213 @@ def test_an_administrator_is_whoever_holds_the_wildcard_scopes() -> None:
     ]
 
     assert all(decision.allowed for decision in decisions)
+
+
+class _RaisingResolver:
+    """A duck-typed resolver whose lookups raise, to exercise the fail-closed paths."""
+
+    @property
+    def all_keys(self) -> frozenset[str]:
+        raise RuntimeError("boom synthetic-secret key-alpha")
+
+
+def test_a_raising_resolver_denies_logs_the_exception_type_only_and_leaks_no_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.DEBUG):
+        decision = check_access(
+            scopes=["user/*.*", "access/alpha.*"],
+            tenant="key-alpha",
+            resource="chat",
+            action="read",
+            clients=_RaisingResolver(),  # type: ignore[arg-type]  # deliberately off-type input
+            allow_all_tenants=True,
+        )
+        selection = allowed_tenants(
+            scopes=["user/*.*", "access/*.*"],
+            resource="chat",
+            action="read",
+            clients=_RaisingResolver(),  # type: ignore[arg-type]  # deliberately off-type input
+            allow_all_tenants=True,
+        )
+
+    assert decision == AccessDecision(allowed=False, reason=AccessDenialReason.UNKNOWN_TENANT)
+    assert selection == TenantSelection(all_tenants=False, keys=frozenset())
+    assert [record.getMessage() for record in caplog.records] == [
+        "Failed closed: the client resolver raised RuntimeError"
+    ] * 2
+    assert "key-alpha" not in caplog.text and "synthetic-secret" not in caplog.text
+
+
+def test_a_hand_built_resolver_never_lists_a_key_that_check_access_denies() -> None:
+    clients = ClientSlugResolver(keys_by_slug=MappingProxyType({"a": "K"}))  # "K" is not in all_keys
+    scopes = ["user/*.*", "access/a.*"]
+
+    selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clients=clients, allow_all_tenants=False)
+    decision = check_access(
+        scopes=scopes, tenant="K", resource="chat", action="read", clients=clients, allow_all_tenants=False
+    )
+
+    assert selection == TenantSelection(all_tenants=False, keys=frozenset())
+    assert decision == AccessDecision(allowed=False, reason=AccessDenialReason.UNKNOWN_TENANT)
+
+
+HAND_BUILT_RESOLVERS = [
+    ClientSlugResolver(),
+    ClientSlugResolver(keys_by_slug=MappingProxyType({"alpha": "key-alpha"})),
+    ClientSlugResolver(
+        keys_by_slug=MappingProxyType({"alpha": "key-alpha", "beta": "key-beta"}),
+        all_keys=frozenset({"key-alpha", "key-delta"}),
+    ),
+    ClientSlugResolver.from_client_keys(clients=CLIENTS, is_eligible=lambda name, key: name != "Delta"),
+    ClientSlugResolver.from_client_keys(clients={"Alpha": "key-alpha", "alpha": "key-beta", "Gamma": "key-gamma"}),
+]
+
+
+@pytest.mark.parametrize("resolver_index", range(len(HAND_BUILT_RESOLVERS)))
+@pytest.mark.parametrize("allow_all_tenants", [True, False], ids=["wildcard-on", "wildcard-off"])
+def test_agreement_with_allowed_tenants_holds_for_hand_built_and_ineligible_resolvers(
+    resolver_index: int, allow_all_tenants: bool
+) -> None:
+    clients = HAND_BUILT_RESOLVERS[resolver_index]
+    for size in range(4):
+        for held in itertools.combinations(UNIVERSE, size):
+            for action in ACTIONS:
+                selection = allowed_tenants(
+                    scopes=held, resource="chat", action=action, clients=clients, allow_all_tenants=allow_all_tenants
+                )
+                for tenant in TENANTS:
+                    allowed = check_access(
+                        scopes=held,
+                        tenant=tenant,
+                        resource="chat",
+                        action=action,
+                        clients=clients,
+                        allow_all_tenants=allow_all_tenants,
+                    ).allowed
+
+                    member = tenant in clients.all_keys if selection.all_tenants else tenant in selection.keys
+                    assert allowed == member, (resolver_index, held, tenant, action)
+                    assert selection.keys <= clients.all_keys
+
+
+INERT_SCOPES = [
+    " access/alpha.*",
+    "access/alpha.* ",
+    "Access/alpha.*",
+    "ACCESS/ALPHA.*",
+    "access/alpha.READ",
+    "access/alpha.Write",
+    "access/ alpha.*",
+    "access/al\tpha.write",
+    "access/alpha\u200b.*",
+    "access/alpha.rs",
+    "access/alpha.cruds",
+    "access/.write",
+    "access/*",
+    "User/*.*",
+    " user/*.*",
+    "user/*",
+    "user/chat",
+    "user/chat.rs",
+    "user/*.cruds",
+    "system/chat.rs",
+    "admin/*.*",
+    "*/*.*",
+    "openid",
+    "",
+    "   ",
+]
+BASE_SETS = [
+    ["user/*.*", "access/alpha.*"],
+    ["user/chat.read", "access/beta.read"],
+    ["system/*.*", "access/*.*"],
+    ["user/chat.write", "access/gamma.write"],
+]
+
+
+@pytest.mark.parametrize("inert", INERT_SCOPES, ids=repr)
+@pytest.mark.parametrize("allow_all_tenants", [True, False], ids=["wildcard-on", "wildcard-off"])
+def test_a_malformed_or_hostile_scope_never_changes_a_decision(inert: str, allow_all_tenants: bool) -> None:
+    clients = _resolver()
+    for base in BASE_SETS:
+        for action, tenant in itertools.product(ACTIONS, TENANTS):
+            kwargs: dict[str, Any] = {
+                "tenant": tenant,
+                "resource": "chat",
+                "action": action,
+                "clients": clients,
+                "allow_all_tenants": allow_all_tenants,
+            }
+            assert check_access(scopes=[*base, inert], **kwargs) == check_access(scopes=base, **kwargs), (base, inert)
+
+
+@pytest.mark.parametrize(
+    "scope", ["user/chat.rs", "user/*.cruds", "user/chat.r", "system/chat.cruds", "user/chat.Read"]
+)
+def test_smart_v2_letter_scopes_on_the_resource_scope_never_cover_read(scope: str) -> None:
+    decision = check_access(
+        scopes=[scope, "access/alpha.*"],
+        tenant="key-alpha",
+        resource="chat",
+        action="read",
+        clients=_resolver(),
+        allow_all_tenants=False,
+    )
+
+    assert decision == AccessDecision(allowed=False, reason=AccessDenialReason.MISSING_SCOPE)
+
+
+P = AccessDenialReason.PATIENT_SCOPE
+M = AccessDenialReason.MISSING_SCOPE
+U = AccessDenialReason.UNKNOWN_TENANT
+N = AccessDenialReason.TENANT_NOT_SELECTED
+# (scopes, tenant, resource, action, allow_all_tenants, expected reason; None means allowed). Written by hand.
+LITERAL_TABLE: list[tuple[list[str], str, str, str, bool, AccessDenialReason | None]] = [
+    (["user/chat.read", "access/alpha.*"], "key-alpha", "chat", "read", False, None),
+    (["user/chat.read", "access/alpha.*"], "key-alpha", "chat", "write", False, M),
+    (["user/chat.read", "access/alpha.*"], "key-alpha", "other", "read", False, M),
+    (["user/chat.read", "access/alpha.*"], "key-beta", "chat", "read", False, N),
+    (["user/chat.read", "access/alpha.*"], "key-ghost", "chat", "read", False, U),
+    (["user/chat.read", "access/alpha.*"], "KEY-ALPHA", "chat", "read", False, U),
+    (["user/*.*", "access/alpha.read"], "key-alpha", "chat", "write", False, N),
+    (["user/*.*", "access/alpha.write"], "key-alpha", "chat", "write", False, None),
+    (["user/*.*", "access/alpha.write"], "key-alpha", "chat", "read", False, N),
+    (["user/*.*", "access/alpha.write"], "key-alpha", "chat", "delete", False, N),
+    (["user/*.*", "access/alpha.*"], "key-alpha", "chat", "delete", False, None),
+    (["user/*.*", "access/*.*"], "key-delta", "chat", "read", True, None),
+    (["user/*.*", "access/*.*"], "key-delta", "chat", "read", False, N),
+    (["user/*.*", "access/*.write"], "key-delta", "chat", "write", True, None),
+    (["user/*.*", "access/*.write"], "key-delta", "chat", "read", True, N),
+    (["user/*.*", "access/*.read"], "key-delta", "chat", "read", True, None),
+    (["system/*.*", "access/*.*"], "key-ghost", "chat", "read", True, U),
+    (["system/chat.read", "access/alpha.*"], "key-alpha", "chat", "read", False, None),
+    (["system/*.write", "access/alpha.*"], "key-alpha", "chat", "read", False, M),
+    (["system/*.write", "access/alpha.*"], "key-alpha", "chat", "write", False, None),
+    (["user/*.*", "access/*.*", "patient/x.read"], "key-alpha", "chat", "read", True, P),
+    (["user/*.*", "access/alpha.*", "openid\tpatient/x.read"], "key-alpha", "chat", "read", False, P),
+    (["user/a.b.read", "access/alpha.*"], "key-alpha", "a.b", "read", False, None),
+    (["user/a.*", "access/alpha.*"], "key-alpha", "a.b", "read", False, M),
+    (["user/*.*", "access/alpha.*"], "key-alpha", "*", "read", False, M),
+    (["user/*.*", "access/alpha.*"], "key-alpha", "chat", "*", False, M),
+    (["user/*.*", "access/Alpha.*"], "key-alpha", "chat", "read", False, None),
+    (["user/*.*", "Access/alpha.*"], "key-alpha", "chat", "read", False, N),
+    (["user/chat.read"], "key-alpha", "chat", "read", True, N),
+    ([], "key-alpha", "chat", "read", True, M),
+]
+
+
+@pytest.mark.parametrize(("scopes", "tenant", "resource", "action", "allow_all", "reason"), LITERAL_TABLE)
+def test_literal_table_of_expected_outcomes(
+    scopes: list[str], tenant: str, resource: str, action: str, allow_all: bool, reason: AccessDenialReason | None
+) -> None:
+    decision = check_access(
+        scopes=scopes,
+        tenant=tenant,
+        resource=resource,
+        action=action,
+        clients=_resolver(),
+        allow_all_tenants=allow_all,
+    )
+
+    assert decision == AccessDecision(allowed=reason is None, reason=reason)

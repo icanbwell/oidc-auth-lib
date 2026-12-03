@@ -10,8 +10,9 @@ which supersedes [ADR 0001](../adrs/0001-authorization-tiers-from-scopes.md) (hi
 
 1. A service verifies the access token (signature, issuer, audience). This library does not do that for you here;
    `oidcauthlib.authorization` is pure and trusts the scopes it is given.
-2. `OidcUserInfoManager.get_scopes_async` merges the token's scopes with the scopes on the provider's userinfo
-   response (section 2); `scopes_from_claims` parses a claims mapping the same way for services that read claims themselves.
+2. `OidcUserInfoManager.get_scopes_from_user_info_async` merges the token's scopes with the scopes on the provider's userinfo
+   response (section 2); `scopes_from_claims` is the parser `OidcUserInfoManager` itself uses for `scope`, `scp` and configured scope claims, for services that read claims themselves.
+   Resource scopes in SMART v2 letter form (`user/chat.rs`, `user/*.cruds`) never cover `user/chat.read` (fail closed).
 3. The service calls `check_access(...)` for one tenant, resource and action (section 3), or `allowed_tenants(...)`
    to build a tenant filter, and enforces the result. It always passes `allow_all_tenants` (required, no default).
 4. The denial reason is a metric label only; it is never returned to the client.
@@ -23,7 +24,7 @@ configured `group_claims`. It de-duplicates, then applies `scope_remove_prefixes
 
 | Claim | How a value becomes scopes |
 | --- | --- |
-| `scope`, `scp`, `scope_claims` | Split on the **space character only** (RFC 6749 section 3.3). `a,b` is one scope. Tabs and newlines are not separators. Empty pieces are dropped. A list claim is split item by item. |
+| `scope`, `scp`, `scope_claims` | Split on the **space character only** (RFC 6749 section 3.3). `a,b` is one scope. Tabs and newlines are not separators. Empty pieces are dropped. In a list claim each non-blank item is **one scope, taken whole** (since 4.0.0; before, items were split on spaces, so `Support user/chat.read` granted `user/chat.read`). |
 | `group_claims`, list | **Each non-blank item is one scope**, trimmed, never split. A group named `Support user/chat.read` is one scope that nothing matches. |
 | `group_claims`, one string | Split on the space character, like `scope`. A single group sent as a bare string with a space in its name is still split, so configure the provider to send groups as a list. |
 | any other type | Ignored. |

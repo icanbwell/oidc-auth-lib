@@ -20,6 +20,7 @@ from oidcauthlib.authorization import (
     AccessDenialReason,
     ClientSlugResolver,
     check_access,
+    scopes_from_claims,
     has_patient_scope,
 )
 
@@ -142,9 +143,9 @@ class TestBuildScopes:
             ({"scope": "   "}, []),
             ({"scope": "a\tb"}, ["a\tb"]),
             ({"scope": "a\nb c"}, ["a\nb", "c"]),
-            ({"scp": ["d,e", "f g", " h "]}, ["d,e", "f", "g", "h"]),
+            ({"scp": ["d,e", "f g", " h "]}, ["d,e", "f g", " h "]),
             ({"scp": ["a", 1, None, {"x": 1}, ["y"], "b"]}, ["a", "b"]),
-            ({"scope": "a b", "scp": ["b c"]}, ["a", "b", "c"]),
+            ({"scope": "a b", "scp": ["b c"]}, ["a", "b", "b c"]),
         ],
     )
     def test_scopes_are_separated_by_the_space_character_only(
@@ -453,6 +454,37 @@ class TestBuildScopesEdgeCases:
         )
 
         assert decision.reason is AccessDenialReason.PATIENT_SCOPE
+
+
+class TestOneClaimParser:
+    @pytest.mark.parametrize(
+        "claims",
+        [
+            {"scope": "user/chat.read access/alpha.*"},
+            {"scope": ["Support user/chat.read"]},
+            {"scp": ["user/chat.read access/alpha.*", "  user/chat.read"]},
+            {"scope": "a,b\tc  d", "scp": ["d", "e f", "", None, 3]},
+            {"scope": 5, "scp": None},
+        ],
+        ids=repr,
+    )
+    def test_build_scopes_and_scopes_from_claims_agree_for_scope_and_scp(self, claims: dict[str, Any]) -> None:
+        assert _Fixture().manager().build_scopes(claims=claims) == list(scopes_from_claims(claims=claims))
+
+    def test_a_list_item_with_a_space_never_grants_the_scope_after_the_space(self) -> None:
+        manager = _Fixture().manager(scope_claims=["extra"])
+        scopes = manager.build_scopes(claims={"scope": ["Support user/chat.read"], "extra": ["Ops access/alpha.*"]})
+        decision = check_access(
+            scopes=scopes,
+            tenant="synthetic-key",
+            resource="chat",
+            action="read",
+            clients=ClientSlugResolver.from_client_keys(clients={"Alpha": "synthetic-key"}),
+            allow_all_tenants=False,
+        )
+
+        assert scopes == ["Support user/chat.read", "Ops access/alpha.*"]
+        assert decision.allowed is False
 
 
 class TestBuildCacheKey:

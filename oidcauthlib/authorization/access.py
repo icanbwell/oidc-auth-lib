@@ -40,6 +40,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from oidcauthlib.authorization.actions import ANY_ACTION
 from oidcauthlib.authorization.client_slugs import (
     WILDCARD_SLUG,
     ClientSlugResolver,
@@ -48,8 +49,6 @@ from oidcauthlib.authorization.client_slugs import (
 from oidcauthlib.authorization.scopes import USER_CONTEXT, WILDCARD, has_patient_scope, scope_covers
 
 logger = logging.getLogger(__name__)
-
-ANY_ACTION = "*"
 
 
 class AccessDenialReason(StrEnum):
@@ -114,6 +113,14 @@ class TenantSelection:
 _NO_TENANTS = TenantSelection(all_tenants=False, keys=frozenset())
 
 
+def _log_failed_closed(*, what: str, error: Exception) -> None:
+    """Warn that an input could not be used and the decision failed closed.
+
+    Only the exception type name is logged: never a scope, key, slug or exception message.
+    """
+    logger.warning("Failed closed: the %s raised %s", what, type(error).__name__)
+
+
 def _held_scopes(*, scopes: Iterable[object]) -> tuple[str, ...]:
     """The string entries of ``scopes``; anything that is not an iterable of scopes gives none.
 
@@ -125,7 +132,8 @@ def _held_scopes(*, scopes: Iterable[object]) -> tuple[str, ...]:
         raise TypeError(f"scopes must be an iterable of scopes, not a {type(scopes).__name__}")
     try:
         entries = tuple(scopes)
-    except Exception:  # noqa: BLE001 - never raise on caller input; an unreadable scope list holds nothing
+    except Exception as error:  # noqa: BLE001 - never raise on caller input; an unreadable scope list holds nothing
+        _log_failed_closed(what="scope list", error=error)
         return ()
     held = tuple(entry for entry in entries if isinstance(entry, str))
     if ignored := len(entries) - len(held):
@@ -182,7 +190,10 @@ def _selection(
         return TenantSelection(all_tenants=True, keys=frozenset())
     return TenantSelection(
         all_tenants=False,
-        keys=frozenset(key for slug in slugs - {WILDCARD_SLUG} for key in clients.keys_for(slug=slug)),
+        # Only keys the resolver also lists as clients, so a hand-built resolver cannot make this list a key that
+        # ``check_access`` denies as unknown.
+        keys=frozenset(key for slug in slugs - {WILDCARD_SLUG} for key in clients.keys_for(slug=slug))
+        & clients.all_keys,
     )
 
 
@@ -207,8 +218,10 @@ def check_access(
         allow_all_tenants: required, no default. Whether ``access/*.*`` (and its ``.read`` and ``.write`` forms)
             selects every client. Only the value ``True`` enables it; pass ``False`` to ignore the wildcard.
 
-    Raises ``TypeError`` only for a bare ``str`` or ``bytes`` as ``scopes``. Any other input that is not usable denies, with ``MISSING_SCOPE`` for a bad resource, action or
-    scope list and ``UNKNOWN_TENANT`` for a bad tenant or resolver. The rules are in the module docstring.
+    Raises ``TypeError`` only for a bare ``str`` or ``bytes`` as ``scopes``. Any other input that is not usable
+    denies: ``MISSING_SCOPE`` for a bad resource, action or scope list, ``UNKNOWN_TENANT`` for a bad tenant or
+    resolver. A failing resolver or scope iterator is logged by exception type name only. The rules are in the
+    module docstring.
     """
     held = _held_scopes(scopes=scopes)
     if (reason := _resource_denial(held=held, resource=resource, action=action)) is not None:
@@ -217,7 +230,8 @@ def check_access(
         if not isinstance(tenant, str) or tenant not in clients.all_keys:
             return AccessDecision.deny(reason=AccessDenialReason.UNKNOWN_TENANT)
         selection = _selection(held=held, action=action, clients=clients, allow_all_tenants=allow_all_tenants)
-    except Exception:  # noqa: BLE001 - never raise on caller input; an unusable resolver knows no tenant
+    except Exception as error:  # noqa: BLE001 - never raise on caller input; an unusable resolver knows no tenant
+        _log_failed_closed(what="client resolver", error=error)
         return AccessDecision.deny(reason=AccessDenialReason.UNKNOWN_TENANT)
     if selection.all_tenants or tenant in selection.keys:
         return AccessDecision.allow()
@@ -247,5 +261,6 @@ def allowed_tenants(
         return _NO_TENANTS
     try:
         return _selection(held=held, action=action, clients=clients, allow_all_tenants=allow_all_tenants)
-    except Exception:  # noqa: BLE001 - never raise on caller input; an unusable resolver selects nothing
+    except Exception as error:  # noqa: BLE001 - never raise on caller input; an unusable resolver selects nothing
+        _log_failed_closed(what="client resolver", error=error)
         return _NO_TENANTS

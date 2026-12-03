@@ -101,12 +101,16 @@ selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clien
   `user/*.*`) plus `access/*.*`, and only in a service that passes `allow_all_tenants=True`. A route that names no tenant
   can use `scopes_satisfy` against the wildcard scopes.
 - **`allowed_tenants`** returns a `TenantSelection`: `all_tenants=True` (every client in the resolver; `keys` is empty) or the exact
-  `keys` set (empty means none). For every tenant, `check_access(...).allowed` equals membership in the selection (property
-  test). `keys` is kept out of `repr`.
+  `keys` set (empty means none). For every tenant, `check_access(...).allowed` equals membership in the selection (an exhaustive
+  agreement test over every scope combination and several resolvers, not a randomized property test). `keys` is kept out of `repr`.
 - **`scopes_from_claims(claims=...)`** reads the `scope` and `scp` claims, each a string or a list. A string is split on the
   space character only (RFC 6749): `a,b` is one scope, tabs and newlines do not separate. A list item is one scope, taken
   whole and never split. Blank and non-string items are dropped; duplicates are removed. The `patient/` deny still looks inside
-  whitespace- and comma-separated pieces, so a hidden `patient/` scope denies. (`OidcUserInfoManager.build_scopes` is unchanged in this release.)
+  whitespace- and comma-separated pieces, so a hidden `patient/` scope denies. `OidcUserInfoManager.build_scopes` now uses this same parser for `scope`, `scp` and every configured scope claim, so there is one
+  parser on both paths. **Behavior change (narrowing, fail closed):** a list item such as `Support user/chat.read` in `scope` or `scp` used to
+  grant `user/chat.read` (items were split on spaces); it is now one scope that nothing matches. An identity provider that sends several
+  scopes inside one list item loses them; send them as separate items or as one space-separated string.
+  Resource scopes in SMART v2 letter form (`user/chat.rs`, `user/*.cruds`) never cover `user/chat.read` (fail closed), as the `access/` letter suffixes select nothing.
 - **Failure behaviour:** a bare `str` or `bytes` passed as `scopes` raises `TypeError` (as in `scopes_satisfy`). Every other
   bad input (a non-string entry, a non-iterable, a bad tenant, a broken resolver) denies and never raises; non-string scope entries are counted in
   one `logging` warning without values.
@@ -124,7 +128,7 @@ selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clien
 | `AdminAccess`, `AdminAccess.allowed_client_keys` | `AccessDecision`; `TenantSelection.keys` / `.all_tenants` |
 | `AdminTier.ADMIN` / `AdminTier.READER` | wildcard scopes: `user/*.*` plus `access/*.*` (admin), `user/<resource>.read` plus `access/<slug>.*` (reader) |
 | `DenialReason` (`NOT_A_READER`, `NO_ACCESS_SCOPE`, `UNMAPPED_ACCESS_SCOPE`) | `AccessDenialReason` (`MISSING_SCOPE`, `TENANT_NOT_SELECTED`, `UNKNOWN_TENANT`, `PATIENT_SCOPE`) |
-| `has_admin_scopes(scopes, required_scopes)` | `scopes_satisfy(held_scopes, required_scopes, deny_scope_prefixes=["patient/"])` |
+| `has_admin_scopes(scopes, required_scopes)` | `scopes_satisfy(held_scopes, required_scopes, deny_scope_prefixes=["patient/"])`. **This widens:** wildcards and the `system/` alias satisfy a concrete required scope (`user/*.*` satisfies `user/admin.all`, which `has_admin_scopes` refused); a required scope that is itself a wildcard stays exact; and you must pass `deny_scope_prefixes=["patient/"]` because the default has no patient deny. If you want exact matching, compare with `in` on the held scopes instead. |
 | `has_reader_scopes` (module `scopes`) | `scopes_satisfy`, or `scope_covers` from `oidcauthlib.authorization.scopes` |
 | `validate_reader_configuration`, `ReaderConfigurationError` | none: no admin or reader scope configuration remains; validate the client mapping with `parse_client_keys_strict` |
 | consumers' own claim parsers | `scopes_from_claims` |
@@ -142,5 +146,8 @@ explicitly at each call site. Kept: `ClientSlugResolver`, `slug_from_access_scop
    which is why the keyword is required; with `False` they select no tenant.
 3. **Claim-parsing narrowing.** Space-only parsing fails closed: an identity provider that separates scopes with commas or tabs loses those
    scopes. Check each issuer's claim format before adopting.
-4. **`.write` tenant selection** is new grant semantics (not in the FHIR server's library behaviour here) and is unreviewed. It does not replace
+4. **`scopes_satisfy` widens `has_admin_scopes`.** Consumers that replace `has_admin_scopes` with it accept `user/*.*` (and `system/*.*`) for a concrete admin scope
+   and lose the patient deny unless they pass `deny_scope_prefixes=["patient/"]`. Use an `in` check for exact matching.
+5. **Claim parser change in `OidcUserInfoManager`.** List items of `scope` and `scp` are no longer split on spaces (see above): narrowing, fail closed.
+6. **`.write` tenant selection** is new grant semantics (not in the FHIR server's library behaviour here) and is unreviewed. It does not replace
    patient-ownership checks such as `FhirWriteAuthorizationChecker`.

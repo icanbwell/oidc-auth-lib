@@ -19,6 +19,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+from oidcauthlib.authorization.actions import ANY_ACTION, READ_ACTION, WRITE_ACTION
+
 logger = logging.getLogger(__name__)
 
 ACCESS_SCOPE_PREFIX = "access/"
@@ -53,9 +55,8 @@ def slug_from_access_scope(*, scope: str) -> str | None:
     The ``access/`` prefix and the suffix match exactly and case-sensitively, so ``Access/Tenant.*``,
     ``ACCESS/TENANT.*`` and ``access/Tenant.Read`` give ``None``. The slug is normalized with
     ``normalize_slug``: ``access/Tenant.*`` and ``access/Tenant.read`` give ``tenant``, and ``access/*.*``
-    and ``access/*.read`` give ``*``. The scope is not stripped: a padded scope gives ``None``, because the
-    reader and administrator requirements match exactly and a held scope must not grant more than the
-    server would. For the same reason a slug with padding or a non-printing character gives ``None``: the raw
+    and ``access/*.read`` give ``*``. The scope is not stripped: a padded scope gives ``None``, because a
+    held scope must not grant more than the server would. For the same reason a slug with padding or a non-printing character gives ``None``: the raw
     text between the prefix and the suffix must equal its own ``strip()``, contain no whitespace character
     (space, tab, newline, no-break space) and be printable (so a zero-width space or a control character is
     refused). The FHIR server treats such a code as a different, non-matching code. Padding is only tolerated
@@ -81,7 +82,7 @@ def _normalized_clean_slug(*, raw: str) -> str | None:
 
 
 # Suffix to the action it selects; ``*`` selects every action. Checked longest first.
-TENANT_SELECTOR_SUFFIXES = ((".write", "write"), (".read", "read"), (".*", "*"))
+TENANT_SELECTOR_SUFFIXES = ((".write", WRITE_ACTION), (".read", READ_ACTION), (".*", ANY_ACTION))
 
 
 def tenant_selector_from_access_scope(*, scope: str) -> tuple[str, str] | None:
