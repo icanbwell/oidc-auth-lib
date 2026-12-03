@@ -8,11 +8,10 @@ import pytest
 from oidcauthlib.authorization import (
     ClientKeysFormatError,
     ClientSlugResolver,
-    ReaderConfigurationError,
     parse_client_keys_lenient,
     parse_client_keys_strict,
-    resolve_admin_access,
-    validate_reader_configuration,
+    allowed_tenants,
+    check_access,
 )
 
 KEYS = ("synthetic-key-alpha", "synthetic-key-beta", "synthetic-key-dup-1", "synthetic-key-dup-2")
@@ -28,7 +27,7 @@ POOL = [
     "access/syntheticdup.*",
     "access/unknown.*",
     "patient/*.read",
-    "admin/*.*",
+    "system/*.*",
     *HOLDERS,
 ]
 
@@ -62,13 +61,25 @@ def test_no_decision_logs_a_key_a_name_or_a_scope_holder(
     with caplog.at_level(logging.DEBUG):
         for size in range(4):
             for combo in itertools.combinations(POOL, size):
-                resolve_admin_access(
-                    scopes=[*combo, None],  # type: ignore[list-item]  # exercises the non-string warning too
-                    admin_scopes=["admin/*.*"],
-                    reader_scopes=["user/chat.read"],
+                scopes = [*combo, None]  # exercises the non-string warning too
+                for key in KEYS:
+                    decision = check_access(
+                        scopes=scopes,  # type: ignore[arg-type]  # deliberately off-type input
+                        tenant=key,
+                        resource="chat",
+                        action="read",
+                        clients=clients,
+                        allow_all_tenants=allow_all_tenants,
+                    )
+                    _assert_clean(repr(decision))
+                selection = allowed_tenants(
+                    scopes=scopes,  # type: ignore[arg-type]  # deliberately off-type input
+                    resource="chat",
+                    action="read",
                     clients=clients,
                     allow_all_tenants=allow_all_tenants,
                 )
+                _assert_clean(repr(selection))
 
     _assert_log_clean(caplog.text)
 
@@ -101,36 +112,3 @@ def test_the_strict_parser_error_never_contains_a_key_or_name(raw: str) -> None:
         parse_client_keys_strict(raw=raw)
 
     _assert_clean(str(raised.value))
-
-
-@pytest.mark.parametrize(
-    ("reader_scopes", "admin_scopes", "raw"),
-    [
-        (["user/chat.read"], ["admin/*.*"], "SyntheticAlpha=synthetic-key-alpha,syntheticalpha=synthetic-key-beta"),
-        (["user/chat.read"], ["admin/*.*"], "Synthetic*=synthetic-key-alpha"),
-        (["user/chat.read"], ["admin/*.*"], ""),
-        (["user/chat.read"], ["admin/*.*"], "SyntheticAlpha synthetic-key-alpha"),
-        (["admin/*.*"], ["admin/*.*"], RAW_MAPPING),
-        (["access/syntheticalpha.read"], ["admin/*.*"], RAW_MAPPING),
-        (["user/*.*"], ["admin/*.*"], RAW_MAPPING),
-        (["user/chat.read"], ["access/*.*"], RAW_MAPPING),
-    ],
-    ids=[
-        "ambiguous",
-        "wildcard-name",
-        "empty-mapping",
-        "no-equals",
-        "overlap",
-        "access-reader",
-        "wildcard-reader",
-        "access-admin",
-    ],
-)
-def test_a_reader_configuration_error_never_contains_a_key_or_name(
-    reader_scopes: list[str], admin_scopes: list[str], raw: str
-) -> None:
-    with pytest.raises(ReaderConfigurationError) as raised:
-        validate_reader_configuration(reader_scopes=reader_scopes, admin_scopes=admin_scopes, client_keys_raw=raw)
-
-    _assert_clean(str(raised.value))
-    _assert_clean(repr(raised.value))

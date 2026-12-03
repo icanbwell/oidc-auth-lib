@@ -1,0 +1,67 @@
+# 0002. Resource-and-action access check; the administrator tier is removed
+
+- Status: proposed. Supersedes the tier model of [ADR 0001](0001-authorization-tiers-from-scopes.md). Not accepted until the Tech Design Review, the security review and the X1 to X3 decisions below are done. Do not merge or release before then.
+- Ticket: BAI-2168 (follow-on). Decision owner: Imran Qureshi, decisions of 2026-12-02. Design: [docs/design/per-tenant-access-check.md](../docs/design/per-tenant-access-check.md) (v3). Release: 4.0.0 (major, breaking).
+- No EA approval, Tech Design Review or security sign-off is recorded or claimed.
+
+## Context and problem statement
+
+`resolve_admin_access` answers "which tier is this caller?" and returns `AdminAccess` (`tier`, `allowed_client_keys`). The tenant and the
+action are never inputs, so every consumer re-derives the per-tenant answer from `allowed_client_keys`, and a caller that checks
+only the tier and forgets the tenant leaks across tenants. Scope-claim parsing is duplicated and inconsistent across services
+(any whitespace; spaces and commas; spaces only). The library is read-only by design: `access/<slug>.write` selects nothing.
+The product owner asked for a function that takes a tenant and a type of access and returns yes or no, and for the old admin API
+to be removed.
+
+## Decision drivers
+
+- The tenant must be an input, so omitting the tenant check is not possible.
+- Match the fhir-server scope model (`user/<resource>.<action>`, `access/<code>.<suffix>`) so one token behaves alike at both gates.
+- A denial must never be representable as access; a wildcard must never widen silently.
+- Callers need the denial reason for metrics.
+- Fewer concepts: no tier, no admin and reader scope configuration.
+
+## Considered options
+
+1. **Tier check per tenant (READ + ADMIN).** Keep today's tiers, add a tenant argument. No break. Consumers keep four adapter layers and the admin/reader configuration; write stays unrepresentable.
+2. **Tiers plus a WRITE tier.** As 1, plus `.write`. No break, but a third tier and still no resource or action input.
+3. **Resource plus action, administrator removed (chosen).** `check_access` for one tenant, resource and action; `allowed_tenants` for filters; `scopes_from_claims` as the one parser; admin is whoever holds wildcard scopes. Breaking (4.0.0).
+4. **Do nothing.** Consumers keep deriving the answer; the cross-tenant leak risk persists.
+
+Transition alternatives for option 3 (design section 5a): (i) expand-contract (ship the new functions in 3.x, deprecate, remove later; the org's default for a breaking change) or (ii) a clean break in 4.0.0 with all four consumers migrated together (chosen by the owner; EA decision X2 is open and (i) remains available).
+
+## Decision outcome
+
+Option 3, as a clean break in 4.0.0.
+
+- `check_access(*, scopes, tenant, resource, action, clients, allow_all_tenants)` returns an `AccessDecision` (`allowed`; `reason` is `None` if and only if `allowed`). Order: `patient/` deny, then `MISSING_SCOPE` (no held scope covers `user/<resource>.<action>`, `system/` interchangeable, via `scope_covers`), then `UNKNOWN_TENANT`, then `TENANT_NOT_SELECTED`, then allow.
+- `allowed_tenants(...)` returns a `TenantSelection` (`all_tenants` or an exact `keys` set) that agrees with `check_access` for every tenant (property test).
+- `scopes_from_claims(*, claims)` reads `scope` and `scp`, string or list; strings are split on the space character only; list items are taken whole (as in the BAI-2181 amendment of ADR 0001).
+- `allow_all_tenants` is a required keyword with no default, as before 3.5.0. A default of `True` would let machine tokens that carry `access/*.*` reach every tenant. Every consumer pins `False` today.
+- `tenant` is the exact client key, case-sensitive; under a wildcard grant it must still be in `clients.all_keys`.
+- `resource` and `action` must be one concrete name; a wildcard or malformed name denies, because `scope_covers` accepts an equal string.
+- Tenant selectors (X1, new grant semantics, **unreviewed**): `access/<slug>.*` any action; `.read` the action `read` only; `.write` the action `write` only; wildcard slug analogues gated by `allow_all_tenants`. Read by the new `tenant_selector_from_access_scope`; `slug_from_access_scope` keeps its contract. An action other than `read` and `write` is selected by `.*` only (the library's reading of "read" and "write" actions; to be confirmed with X1).
+- A bare `str` or `bytes` as `scopes` raises `TypeError` (as `scopes_satisfy` does); every other bad input denies and never raises.
+- Reasons are metric labels only; `UNKNOWN_TENANT` and `TENANT_NOT_SELECTED` must not reach a response body. Consumers branch on `AccessDenialReason` with a default case.
+- Removed: `resolve_admin_access`, `AdminAccess`, `AdminTier`, `DenialReason`, `has_admin_scopes`, `validate_reader_configuration`, `ReaderConfigurationError`, and `has_reader_scopes` (its only caller was the removed tier code; `scopes_satisfy` and `scope_covers` cover the general case). `scope_covers` stays a helper of `oidcauthlib.authorization.scopes` and is not added to `__all__` (resolves design item U4). Kept: `ClientSlugResolver`, `slug_from_access_scope`, `parse_client_keys_lenient`/`_strict`, `ClientKeysFormatError`, `has_patient_scope`, `scopes_satisfy`.
+
+## Consequences
+
+- Good: the tenant, resource and action are inputs; one parser; one function for point checks and one for filters; four consumer adapter layers and the admin/reader configuration go away.
+- Good: tests enumerate scope combinations against an independent oracle for tenant isolation, and pin the `check_access` / `allowed_tenants` agreement.
+- Bad, **admin widening**: anyone holding `user/*.*` plus `access/*.*` is an administrator in a service that passes `allow_all_tenants=True`; existing admins (`admin/*.*`) lose access until the identity provider grants change. ADR 0001 listed the exact-match admin set as a deliberate difference from fhir-server.
+- Bad, **machine tokens**: service and client-credentials tokens carry `access/*.*`. They stay tenant-less only because `allow_all_tenants=False` is required and passed; a consumer that passes `True` gives them every tenant.
+- Bad, **claim-parsing narrowing**: an issuer that separates scopes with commas or tabs loses scopes (fail closed). The most exposed consumer is code-mapping-service, which parses commas today.
+- Bad, **`.write` selection** is new grant semantics and interacts with patient-ownership write checks (`FhirWriteAuthorizationChecker` in mcp-fhir-agent already lets `access/*.*` bypass it); `access/<slug>.write` must not be read as a substitute (X3).
+- Bad: breaking release. Consumers cannot adopt 4.0.0 without code changes; mixed versions across services give inconsistent 403/200 for one token, so the four migrations deploy together. Rollback per service is a pin to 3.5.x plus restoring the removed configuration.
+- Metrics that consumers derive from the old tiers and reasons must be remapped to `AccessDenialReason` in each migration.
+
+## Open decisions
+
+- X1: the per-action tenant-selector semantics above (owner and security review).
+- X2: clean 4.0.0 with simultaneous migration, or expand-contract with 3.x kept available (EA).
+- X3: confirm no consumer intends a tenant-write scope to replace patient-ownership checks (each consumer owner).
+
+## Out of scope
+
+The consumer migrations (baileyai, baileyai-skills-service, mcp-fhir-agent, code-mapping-service), the 4.0.0 release, the Tech Design Review and the security review.

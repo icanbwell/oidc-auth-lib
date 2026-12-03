@@ -42,103 +42,105 @@ scopes = await manager.get_scopes_from_user_info_async(access_token=token)
   userinfo HTTP error, a missing provider or a mismatched subject is raised, so each service decides whether
   to fail closed or degrade.
 
-## Administrator and tenant-reader tiers (`oidcauthlib.authorization`)
+## Per-tenant access checks (`oidcauthlib.authorization`)
 
-Pure helpers that turn a caller's merged scopes (for example the result of `OidcUserInfoManager`) into a
-tier: `admin` (unrestricted), `reader` (limited to the client keys its `access/<slug>.*` or `access/<slug>.read` scopes select), or
-denied. The subpackage reads no environment variable, does no file or network I/O (its only side effect is a standard `logging` warning with a slug or a count) and imports nothing else from
-`oidcauthlib`; the caller verifies the token, looks up the user and passes the configuration in. The
-`access/<slug>.*` and `patient/` scope convention is the FHIR server's, described in its
-[security guide](https://github.com/icanbwell/fhir-server/blob/main/readme/security.md) (section 5); the tier
-model is recorded in [ADR 0001](adrs/0001-authorization-tiers-from-scopes.md).
+**Release note: Major release (4.0.0).** The administrator and tenant-reader tier API is removed and replaced by a
+resource-and-action check. See the migration table and the risks below before you upgrade.
+
+Pure helpers that answer, from a caller's merged scopes (for example the result of `OidcUserInfoManager`): "may this caller
+do this action on this resource for this tenant?" (`check_access`), "which tenants?" (`allowed_tenants`), and "what scopes do
+these claims carry?" (`scopes_from_claims`). The subpackage reads no environment variable, does no file or network I/O (its
+only side effect is a standard `logging` warning with a count or a slug) and imports nothing else from `oidcauthlib`; the
+caller verifies the token, looks up the user and passes the configuration in. The model is the FHIR server's
+([security guide](https://github.com/icanbwell/fhir-server/blob/main/readme/security.md), section 5):
+`user/<resource>.<action>` scopes say what a caller may do, `access/<slug>.<suffix>` scopes say on which tenants. The decision
+is recorded in [ADR 0002](adrs/0002-resource-action-access-check.md) (it supersedes the tier model of
+[ADR 0001](adrs/0001-authorization-tiers-from-scopes.md)); the design is
+[docs/design/per-tenant-access-check.md](docs/design/per-tenant-access-check.md).
 
 ```python
 from oidcauthlib.authorization import (
     ClientSlugResolver,
+    allowed_tenants,
+    check_access,
     parse_client_keys_lenient,
-    resolve_admin_access,
-    validate_reader_configuration,
+    scopes_from_claims,
 )
 
-RAW_CLIENTS = "One=key-1,Two=key-2"  # the setting that holds the client-key mapping
+clients = ClientSlugResolver.from_client_keys(clients=parse_client_keys_lenient(raw="One=key-1,Two=key-2"))
+scopes = scopes_from_claims(claims={"scope": "user/chat.read access/one.*"})  # merge with userinfo scopes
 
-# At startup: refuse an unsafe configuration (a no-op when no reader scopes are set).
-validate_reader_configuration(
-    reader_scopes=["example/reader"],
-    admin_scopes=["example/admin"],
-    client_keys_raw=RAW_CLIENTS,
+decision = check_access(
+    scopes=scopes, tenant="key-1", resource="chat", action="read", clients=clients, allow_all_tenants=False
 )
-
-clients = ClientSlugResolver.from_client_keys(clients=parse_client_keys_lenient(raw=RAW_CLIENTS))
-access = resolve_admin_access(
-    scopes=["example/reader", "access/one.*"],
-    admin_scopes=["example/admin"],
-    reader_scopes=["example/reader"],
-    clients=clients,
-    allow_all_tenants=False,  # the default is True; see below
-)
-# access.tier is AdminTier.READER and access.allowed_client_keys == frozenset({"key-1"})
+# decision.allowed is True and decision.reason is None
+selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clients=clients, allow_all_tenants=False)
+# selection.all_tenants is False and selection.keys == frozenset({"key-1"})
 ```
 
-- **Order:** any `patient/` scope (trimmed, case-insensitive) denies first; then holding every admin scope
-  gives `admin`; then every reader scope plus at least one `access/<slug>.*` or `access/<slug>.read` that selects a client gives
-  `reader`; anything else is denied with a `DenialReason`. An empty admin or reader requirement admits nobody.
-- **Slugs:** `access/<slug>.*` or `access/<slug>.read` selects the client whose name, stripped and with ASCII letters lowercased,
-  equals the slug treated the same way; other characters are never folded. Two names that lowercase alike
-  make the slug ambiguous and it selects nothing. The `access/` prefix and the suffix (exactly `.*` or `.read`; `.write`, SMART v2 letter suffixes and no suffix select nothing) match exactly and
-  case-sensitively, like the FHIR server's own check, so `Access/Tenant.*` selects nothing, and a slug with padding,
-  whitespace or a non-printing character inside (`access/\t*.*`, `access/ a.read`) selects nothing. The `patient/` deny
-  is case-insensitive because it can only deny, and it is broader than grant parsing: it also looks inside
-  whitespace- and comma-separated pieces of a scope string, so `openid,patient/x.read` still denies.
-  `access/*.*` and `access/*.read` select every client unless `allow_all_tenants=False` is passed (the default is `True`, as in the FHIR server), including a client whose own slug is
-  ambiguous. An ambiguous slug is logged by slug only, through the standard `logging` module (the package
-  configures no logger of its own).
-- **Reader scope wildcards (BAI-2105):** a held scope covers a required reader scope when the context
-  (before `/`) is equal and the resource and the action (split at the last `.`) each equal the required one or
-  are `*`. So a held `user/*.*`, `user/*.read` or `user/chat.*` satisfies a required `user/chat.read`.
-  `*` is never a context (`admin/*.*` does not cover a `user/` scope), nothing is trimmed or case-folded
-  (`User/*.*` covers nothing), a scope not shaped `context/resource.action` is compared exactly, and a
-  *required* wildcard is covered only by an equal scope. `validate_reader_configuration` refuses any reader
-  scope that contains `*`. A resource with a dot (`user/a.b.read`) is covered by `user/*.*` and `user/*.read`
-  but not by `user/a.*`.
-  **Release note (minor release):** this changes reader-tier results for callers that hold a covering wildcard
-  (`reader` instead of denied) and makes `validate_reader_configuration` refuse any reader scope containing `*`
-  (before, only scopes ending in `*.*`). It takes effect for a service on its next dependency bump to this
-  version, with no code change in the service.
-  Administrator scopes stay an exact match. The `patient/` deny still applies first. `scope_covers` and
-  `has_reader_scopes` live in `oidcauthlib.authorization.scopes`; `scopes_satisfy` (every required scope
-  covered, optional deny prefixes such as `patient/`; an empty requirement, or a blank entry in the requirement or deny list, is False; a bare string argument raises `TypeError`) is also exported from `oidcauthlib.authorization`.
-- **`system/` alias and all-tenants default (BAI-2168):** following the FHIR server's scope model
-  ([ADR 0001](adrs/0001-authorization-tiers-from-scopes.md), amendment BAI-2168), `user/` and `system/` are
-  interchangeable when covering a reader scope: a held `system/*.*` satisfies a required `user/chat.read` and a held
-  `user/*.*` satisfies a required `system/chat.read`. Administrator scopes stay exact and `patient/` still denies
-  first. `validate_reader_configuration` accepts an exact `system/chat.read` reader scope and refuses any wildcard,
-  `system/*.*` included. `allow_all_tenants` now defaults to `True`.
-  **Risk:** a holder of a reader scope (a `user/` or `system/` wildcard, or the exact scope) plus `access/*.*` is an
-  all-tenant reader in any service that does not pass `allow_all_tenants=False`. A service that passes `False` keeps
-  its narrower behavior until it changes that setting; changing it is what widens that service. Minor release: a
-  caller that passes `allow_all_tenants` explicitly is unaffected.
-- **Scope parsing and read-capable `access/` scopes (BAI-2168):** `OidcUserInfoManager` splits claim values on the
-  space character only (RFC 6749, as the FHIR server does); a comma, tab or newline does not separate scopes, so
-  `a,b` is one scope. This narrows what is parsed as grants; the `patient/` deny also looks inside whitespace- and
-  comma-separated pieces, so a hidden `patient/` scope still denies. The scope cache version was bumped to 2 so entries
-  from the earlier parser are not reused. An `access/<slug>.read` scope now selects a tenant like
-  `access/<slug>.*`, which widens the reader tier to read-only tenant scopes. Both are Minor release items.
-- **Deliberate differences from the FHIR server:** userinfo scopes are merged with the token's own scopes (the server
-  queries userinfo only when the token has no scope); the administrator tier is a configured exact all-of match with
-  unrestricted access, unlike the server's `admin/` namespace; a `patient/` scope denies both tiers; SMART v2 CRUDS
-  suffixes are not recognised; a scope's resource and action are split at the last `.`, not the first. Details in
-  [ADR 0001](adrs/0001-authorization-tiers-from-scopes.md).
-- **Blank scopes:** an admin or reader scope list that is empty, or has a blank entry, admits nobody, and
-  `validate_reader_configuration` refuses a blank or padded entry in either list.
-- **Auditing:** the all-tenants grant logs one info line with the client count, never a slug or key. The package
-  records no tier or other decision; consuming services record the tier and `allow_all_tenants` for each decision.
-- **No default for "all tenants":** `allowed_client_keys` is `None` only for `admin`. A reader always has a
-  non-empty set and a denied caller always has `frozenset()`, so a denial can never be read as unrestricted.
-  `AdminAccess` enforces this when it is constructed.
-- **Client-key mapping:** a `name -> key` map given as a JSON object or `One=key-1,Two=key-2`.
-  `parse_client_keys_lenient` keeps the permissive behavior (a malformed JSON object falls back to comma
-  parsing, an entry without `=` is dropped); `parse_client_keys_strict` refuses both, and refuses blank or
-  repeated names (two names may share one key, an alias). The lenient parser logs the JSON fallback and the number of dropped entries once each. Error messages name the rule, never a name or key.
-- **Eligibility:** `from_client_keys(..., is_eligible=...)` takes a `(name, key) -> bool` strategy for
-  callers that exclude some clients; an excluded client is in no view and takes no part in ambiguity.
+- **Order in `check_access`:** (1) any `patient/` scope denies `PATIENT_SCOPE`, even with wildcard scopes; (2) no held
+  scope covers `user/<resource>.<action>` (`system/` is interchangeable with `user/`; `user/*.*`, `user/*.read`,
+  `user/chat.*` cover `user/chat.read`; see `scope_covers`) denies `MISSING_SCOPE`; (3) a tenant that is not a client in the
+  resolver denies `UNKNOWN_TENANT`; (4) a tenant no `access/` scope selects for the action denies `TENANT_NOT_SELECTED`;
+  (5) otherwise allowed. `AccessDecision.reason` is `None` if and only if `allowed` (enforced on construction).
+- **`tenant` is the exact client key** (the values of the client-key mapping): case-sensitive, never trimmed. Under a wildcard
+  grant the tenant must still be one of `clients.all_keys`, otherwise `UNKNOWN_TENANT`.
+- **`resource` and `action` are one concrete name each.** A wildcard, blank, padded or non-printing name denies
+  `MISSING_SCOPE`, so a caller passing `*` is never allowed by a held `user/*.*`.
+- **`allow_all_tenants` is a required keyword with no default** (it was also required before 3.5.0). When `True`,
+  `access/*.*` selects every client; when `False` the wildcard tenant scope is ignored. Only the value `True` enables it. Every current
+  consumer passes `False`.
+- **Tenant selectors (new grant semantics, unreviewed, see ADR 0002 and design item X1):** `access/<slug>.*` selects its client for any
+  action; `access/<slug>.read` only for the action `read`; `access/<slug>.write` only for the action `write`. An action
+  other than `read` and `write` is selected by `.*` scopes only. The wildcard slug (`access/*.*`, `access/*.read`,
+  `access/*.write`) follows the same rule for every client, gated by `allow_all_tenants`. Slug rules are unchanged: ASCII-lowercase
+  match to the client name, exact case-sensitive prefix and suffix, no padding or non-printing characters, an ambiguous slug
+  selects nothing. `slug_from_access_scope` keeps its contract (`.*` and `.read` only); the suffix-aware reader is
+  `oidcauthlib.authorization.client_slugs.tenant_selector_from_access_scope`.
+- **No administrator tier.** An administrator is whoever holds scopes that cover the resource and action (typically
+  `user/*.*`) plus `access/*.*`, and only in a service that passes `allow_all_tenants=True`. A route that names no tenant
+  can use `scopes_satisfy` against the wildcard scopes.
+- **`allowed_tenants`** returns a `TenantSelection`: `all_tenants=True` (every client in the resolver; `keys` is empty) or the exact
+  `keys` set (empty means none). For every tenant, `check_access(...).allowed` equals membership in the selection (property
+  test). `keys` is kept out of `repr`.
+- **`scopes_from_claims(claims=...)`** reads the `scope` and `scp` claims, each a string or a list. A string is split on the
+  space character only (RFC 6749): `a,b` is one scope, tabs and newlines do not separate. A list item is one scope, taken
+  whole and never split. Blank and non-string items are dropped; duplicates are removed. The `patient/` deny still looks inside
+  whitespace- and comma-separated pieces, so a hidden `patient/` scope denies. (`OidcUserInfoManager.build_scopes` is unchanged in this release.)
+- **Failure behaviour:** a bare `str` or `bytes` passed as `scopes` raises `TypeError` (as in `scopes_satisfy`). Every other
+  bad input (a non-string entry, a non-iterable, a bad tenant, a broken resolver) denies and never raises; non-string scope entries are counted in
+  one `logging` warning without values.
+- **Denial reasons are metric labels, never response text.** `UNKNOWN_TENANT` and `TENANT_NOT_SELECTED` together reveal whether a
+  tenant exists, so do not return them in a response body. Branch on `AccessDenialReason` with a default case; members may be added.
+- **Client-key mapping and eligibility** are unchanged: `parse_client_keys_lenient` / `parse_client_keys_strict`, and
+  `ClientSlugResolver.from_client_keys(..., is_eligible=...)`. `scopes_satisfy` (every required scope covered, optional deny
+  prefixes such as `patient/`) is also exported.
+
+### Removed in 4.0.0 and migration
+
+| Removed (3.x) | Use instead (4.0.0) |
+| --- | --- |
+| `resolve_admin_access(scopes, admin_scopes, reader_scopes, clients, allow_all_tenants)` | `check_access(scopes, tenant, resource, action, clients, allow_all_tenants)` for a point check; `allowed_tenants(...)` for a tenant filter |
+| `AdminAccess`, `AdminAccess.allowed_client_keys` | `AccessDecision`; `TenantSelection.keys` / `.all_tenants` |
+| `AdminTier.ADMIN` / `AdminTier.READER` | wildcard scopes: `user/*.*` plus `access/*.*` (admin), `user/<resource>.read` plus `access/<slug>.*` (reader) |
+| `DenialReason` (`NOT_A_READER`, `NO_ACCESS_SCOPE`, `UNMAPPED_ACCESS_SCOPE`) | `AccessDenialReason` (`MISSING_SCOPE`, `TENANT_NOT_SELECTED`, `UNKNOWN_TENANT`, `PATIENT_SCOPE`) |
+| `has_admin_scopes(scopes, required_scopes)` | `scopes_satisfy(held_scopes, required_scopes, deny_scope_prefixes=["patient/"])` |
+| `has_reader_scopes` (module `scopes`) | `scopes_satisfy`, or `scope_covers` from `oidcauthlib.authorization.scopes` |
+| `validate_reader_configuration`, `ReaderConfigurationError` | none: no admin or reader scope configuration remains; validate the client mapping with `parse_client_keys_strict` |
+| consumers' own claim parsers | `scopes_from_claims` |
+| `allow_all_tenants` default (3.5.0: `True`) | required keyword; **every consumer pins `False` today, keep passing `False`** |
+
+Every consumer (baileyai, baileyai-skills-service, mcp-fhir-agent, code-mapping-service) pins `allow_all_tenants=False` today. Pass it
+explicitly at each call site. Kept: `ClientSlugResolver`, `slug_from_access_scope`, `parse_client_keys_lenient`,
+`parse_client_keys_strict`, `ClientKeysFormatError`, `has_patient_scope`, `scopes_satisfy`.
+
+### Security risks (review before adopting 4.0.0)
+
+1. **Admin widening.** Admin used to be an exact configured scope set. Now anyone holding `user/*.*` plus `access/*.*` is an administrator (in a service
+   that passes `allow_all_tenants=True`). List the holders in the identity provider before adoption.
+2. **Machine tokens.** Service and client-credentials tokens carry `access/*.*`. With `allow_all_tenants=True` they would reach every tenant,
+   which is why the keyword is required; with `False` they select no tenant.
+3. **Claim-parsing narrowing.** Space-only parsing fails closed: an identity provider that separates scopes with commas or tabs loses those
+   scopes. Check each issuer's claim format before adopting.
+4. **`.write` tenant selection** is new grant semantics (not in the FHIR server's library behaviour here) and is unreviewed. It does not replace
+   patient-ownership checks such as `FhirWriteAuthorizationChecker`.

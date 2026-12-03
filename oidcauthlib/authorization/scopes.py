@@ -1,10 +1,10 @@
 """Scope predicates: the patient deny, the all-of match on required scopes, and wildcard covering."""
 
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Iterable
 
 # A token carrying any patient-scoped grant is a patient or patient-app token and
-# is never an administrator, even if it also holds an administrator scope. The
+# is never granted tenant access, even if it also holds wildcard scopes. The
 # deny is broader than grant parsing: a scope string is also split on whitespace and
 # commas, and a piece that starts with the prefix (trimmed, casefolded) denies, so
 # ``openid<TAB>patient/x.read`` or ``openid,patient/x.read`` still denies although
@@ -60,35 +60,11 @@ def has_patient_scope(*, scopes: Iterable[str]) -> bool:
     return any(isinstance(scope, str) and _is_denied(scope=scope, prefixes=prefixes) for scope in scopes)
 
 
-def has_admin_scopes(*, scopes: Iterable[str], required_scopes: Collection[str]) -> bool:
-    """True when ``scopes`` holds every required scope exactly and no ``patient/`` scope.
-
-    An empty ``required_scopes`` is always False: ``set().issubset(anything)`` is
-    True, so an empty requirement (for example an unset setting) would otherwise
-    admit every verified token. A requirement list with a blank entry is False for
-    the same reason (see ``has_blank_scope``). This is the one check every
-    administrator path applies to the merged scope set.
-
-    Args:
-        scopes: the scopes the caller holds; non-string entries are ignored.
-        required_scopes: every one of these must be held, matched exactly.
-    """
-    # Materialize first: a generator is always truthy and is used up by the first pass, which
-    # would leave an empty requirement that every token satisfies.
-    required = tuple(required_scopes)
-    if not required or has_blank_scope(scopes=required):
-        return False
-    held = {scope for scope in scopes if isinstance(scope, str)}
-    if has_patient_scope(scopes=held):
-        return False
-    return set(required).issubset(held)
-
-
 WILDCARD = "*"
 
 # fhir-server treats ``user/`` and ``system/`` (the SMART v2 name for backend services) as
 # interchangeable at the gate. Only these two contexts are aliased, and only when covering a
-# reader scope: administrator scopes stay an exact match, and ``patient/`` is never an alias.
+# required scope; ``patient/`` is never an alias.
 USER_CONTEXT = "user"
 SYSTEM_CONTEXT = "system"
 
@@ -123,8 +99,8 @@ def scope_covers(*, held: str, required: str) -> bool:
     Matching stays as strict as the exact match it extends: no trimming, no case folding, so
     ``User/*.*`` and `` user/*.*`` cover nothing. A required scope that is itself a wildcard
     (``user/*.read``, or a partial one such as ``user/chat*.read``) is covered only by an equal
-    one: a requirement is meant to name one permission, and ``validate_reader_configuration``
-    refuses a wildcard reader scope.
+    one: a requirement is meant to name one permission, and ``check_access`` refuses a wildcard
+    resource or action.
 
     The contexts ``user`` and ``system`` are interchangeable (fhir-server's scope model), so a held
     ``system/*.*`` or ``system/chat.read`` covers a required ``user/chat.read`` and a held ``user/*.*``
@@ -150,21 +126,6 @@ def scope_covers(*, held: str, required: str) -> bool:
         and held_resource in (WILDCARD, required_resource)
         and held_action in (WILDCARD, required_action)
     )
-
-
-def has_reader_scopes(*, scopes: Iterable[str], required_scopes: Collection[str]) -> bool:
-    """True when every required scope is covered by some held scope (see ``scope_covers``).
-
-    The same guards as ``has_admin_scopes``: an empty requirement or one with a blank entry is
-    False, and non-string held entries are ignored. Unlike ``has_admin_scopes`` this is the
-    reader tier's check only; administrator scopes stay an exact match. The ``patient/`` deny
-    is the caller's job (``resolve_admin_access`` applies it first).
-    """
-    required = tuple(required_scopes)
-    if not required or has_blank_scope(scopes=required):
-        return False
-    held = [scope for scope in scopes if isinstance(scope, str)]
-    return all(any(scope_covers(held=scope, required=need) for scope in held) for need in required)
 
 
 def _materialize(*, scopes: Iterable[str], name: str) -> tuple[str, ...]:

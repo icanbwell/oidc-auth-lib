@@ -1,18 +1,26 @@
-"""Pure authorization helpers: administrator and tenant-reader tiers from OAuth scopes.
+"""Pure authorization helpers: per-tenant access decisions from OAuth scopes.
+
+``check_access`` answers "may this caller do this action on this resource for this tenant?" and
+``allowed_tenants`` answers "which tenants?" for building query filters. ``scopes_from_claims`` is the one
+parser from token claims to scopes. The model is the fhir-server one: ``user/<resource>.<action>`` scopes say what,
+``access/<slug>.<suffix>`` scopes say which tenants, and an administrator is whoever holds the wildcards
+(``user/*.*`` plus ``access/*.*``). There is no administrator tier; it was removed in 4.0.0 (see ADR 0002).
 
 Every decision is a pure function of the values passed in. The package reads no
 environment variable, performs no file or network I/O and imports nothing else from
 ``oidcauthlib``, so callers keep control of token verification, user lookup and
 configuration. Its only side effect is a standard-library ``logging`` warning that
-carries a slug or a count, never a client key.
+carries a count or a slug, never a client key.
 """
 
-from oidcauthlib.authorization.admin_access import (
-    AdminAccess,
-    AdminTier,
-    DenialReason,
-    resolve_admin_access,
+from oidcauthlib.authorization.access import (
+    AccessDecision,
+    AccessDenialReason,
+    TenantSelection,
+    allowed_tenants,
+    check_access,
 )
+from oidcauthlib.authorization.claims import scopes_from_claims
 from oidcauthlib.authorization.client_keys import (
     ClientKeysFormatError,
     parse_client_keys_lenient,
@@ -22,29 +30,23 @@ from oidcauthlib.authorization.client_slugs import (
     ClientSlugResolver,
     slug_from_access_scope,
 )
-from oidcauthlib.authorization.reader_configuration import (
-    ReaderConfigurationError,
-    validate_reader_configuration,
-)
 from oidcauthlib.authorization.scopes import (
-    has_admin_scopes,
     has_patient_scope,
     scopes_satisfy,
 )
 
 __all__ = [
-    "AdminAccess",
-    "AdminTier",
+    "AccessDecision",
+    "AccessDenialReason",
     "ClientKeysFormatError",
     "ClientSlugResolver",
-    "DenialReason",
-    "ReaderConfigurationError",
-    "has_admin_scopes",
+    "TenantSelection",
+    "allowed_tenants",
+    "check_access",
     "has_patient_scope",
     "parse_client_keys_lenient",
     "parse_client_keys_strict",
-    "resolve_admin_access",
+    "scopes_from_claims",
     "scopes_satisfy",
     "slug_from_access_scope",
-    "validate_reader_configuration",
 ]

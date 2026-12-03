@@ -17,11 +17,10 @@ from oidcauthlib.auth.well_known_configuration.well_known_configuration_manager 
     WellKnownConfigurationManager,
 )
 from oidcauthlib.authorization import (
-    AdminTier,
+    AccessDenialReason,
     ClientSlugResolver,
-    DenialReason,
+    check_access,
     has_patient_scope,
-    resolve_admin_access,
 )
 
 ISSUER = "https://issuer.example.com"
@@ -213,15 +212,17 @@ class TestBuildScopes:
         manager = _Fixture().manager(scope_claims=[], group_claims=["groups"], scope_remove_prefixes=["fhir/prod/"])
 
         scopes = manager.build_scopes(claims=claims)
-        access = resolve_admin_access(
+        decision = check_access(
             scopes=scopes,
-            admin_scopes=["admin"],
-            reader_scopes=["user/chat.read"],
+            tenant="synthetic-key",
+            resource="chat",
+            action="read",
             clients=ClientSlugResolver.from_client_keys(clients={"Alpha": "synthetic-key"}),
+            allow_all_tenants=False,
         )
 
         assert has_patient_scope(scopes=scopes)
-        assert access.denial_reason is DenialReason.PATIENT_SCOPE
+        assert decision.reason is AccessDenialReason.PATIENT_SCOPE
 
     def test_prefix_stripping_keeps_an_item_with_separators_whole_and_never_grants_a_piece_of_it(self) -> None:
         manager = _Fixture().manager(group_claims=["groups"], scope_remove_prefixes=["fhir/prod/"])
@@ -338,13 +339,18 @@ class TestBuildScopesEdgeCases:
         clients = ClientSlugResolver.from_client_keys(clients={"Demo": "synthetic-key"})
         scopes = _Fixture().manager().build_scopes(claims={"scope": f"admin/*.* user/chat.read access/demo.* {hidden}"})
 
-        access = resolve_admin_access(
-            scopes=scopes, admin_scopes=["admin/*.*"], reader_scopes=["user/chat.read"], clients=clients
+        decision = check_access(
+            scopes=scopes,
+            tenant="synthetic-key",
+            resource="chat",
+            action="read",
+            clients=clients,
+            allow_all_tenants=False,
         )
 
         assert hidden in scopes
-        assert access.tier is None
-        assert access.denial_reason is DenialReason.PATIENT_SCOPE
+        assert decision.allowed is False
+        assert decision.reason is AccessDenialReason.PATIENT_SCOPE
 
     def test_scopes_keep_their_case(self) -> None:
         scopes = _Fixture().manager().build_scopes(claims={"scope": "User/Chat.Read user/chat.read"})
@@ -422,28 +428,31 @@ class TestBuildScopesEdgeCases:
         manager = _Fixture().manager(scope_remove_prefixes=["fhir/"])
         scopes = manager.build_scopes(claims={"scope": "fhir/ fhir/user/other.read"})
 
-        access = resolve_admin_access(
+        decision = check_access(
             scopes=scopes,
-            admin_scopes=["admin/*.*"],
-            reader_scopes=["user/chat.read"],
+            tenant="synthetic-key-alpha",
+            resource="chat",
+            action="read",
             clients=ClientSlugResolver.from_client_keys(clients={"Alpha": "synthetic-key-alpha"}),
+            allow_all_tenants=False,
         )
 
-        assert access.tier is not AdminTier.ADMIN
-        assert access.tier is None
+        assert decision.allowed is False
 
     def test_patient_scope_from_any_claim_reaches_the_decision_and_denies(self) -> None:
         manager = _Fixture().manager(group_claims=["groups"])
         scopes = manager.build_scopes(claims={"scope": "admin/*.*", "groups": ["patient/*.read"]})
 
-        access = resolve_admin_access(
+        decision = check_access(
             scopes=scopes,
-            admin_scopes=["admin/*.*"],
-            reader_scopes=["user/chat.read"],
+            tenant="synthetic-key",
+            resource="chat",
+            action="read",
             clients=ClientSlugResolver(),
+            allow_all_tenants=False,
         )
 
-        assert access.denial_reason is DenialReason.PATIENT_SCOPE
+        assert decision.reason is AccessDenialReason.PATIENT_SCOPE
 
 
 class TestBuildCacheKey:
