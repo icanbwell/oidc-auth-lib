@@ -42,19 +42,32 @@ Rules run in this order; the first match wins (see ADR 0002).
 
 1. **`patient/` deny.** Any scope, or any whitespace- or comma-separated piece of one, that starts with `patient/`
    (trimmed, case-insensitive) denies with `PATIENT_SCOPE`. This wins over every other scope, wildcards included.
-2. **Resource and action.** Some held scope must cover `user/<resource>.<action>` (section 3.1; `system/` is
+2. **Administrator.** If `admin_scopes` is usable and every entry is held exactly, allow (see below); no further rule applies.
+3. **Resource and action.** Some held scope must cover `user/<resource>.<action>` (section 3.1; `system/` is
    interchangeable). Otherwise `MISSING_SCOPE`. The resource and action must each be one concrete name: a wildcard, blank,
    padded or non-printing name is `MISSING_SCOPE`.
-3. **Known tenant.** `tenant` is the exact client key (case-sensitive, never trimmed) and must be in
+4. **Known tenant.** `tenant` is the exact client key (case-sensitive, never trimmed) and must be in
    `clients.all_keys`, even under a wildcard grant; otherwise `UNKNOWN_TENANT`.
-4. **Selected tenant.** An `access/` scope must select the tenant for the action (section 3.2); otherwise `TENANT_NOT_SELECTED`.
-5. **Allowed.**
+5. **Selected tenant.** An `access/` scope must select the tenant for the action (section 3.2); otherwise `TENANT_NOT_SELECTED`.
+6. **Allowed.**
 
 `AccessDecision.reason` is `None` if and only if `allowed` (enforced on construction). `TenantSelection.keys` is kept out of `repr`.
-`allowed_tenants` applies rules 1, 2 and 4 and agrees with `check_access` for every tenant.
+`allowed_tenants` applies the same rules and agrees with `check_access` for every tenant in `clients.all_keys`.
 
-There is no administrator tier: an administrator holds scopes that cover the resource and action (typically `user/*.*`) plus
-`access/*.*`, in a service that passes `allow_all_tenants=True`.
+Administrator: **either** the configured exact `admin_scopes` set **or** wildcard scopes.
+
+- `admin_scopes` (default empty: no administrator). When non-empty, with no blank, padded or non-string entry, and every entry held
+  exactly (`has_admin_scopes`: no wildcard, no `system/` alias; `admin/*.read` does not satisfy `admin/*.*`), the caller is an
+  administrator. After the `patient/` deny (which still wins), `check_access` allows any resource, action and non-blank tenant and does
+  **not** check the tenant against `clients.all_keys`: the 3.5.0 administrator was unrestricted, so a mistyped tenant key is allowed for
+  an administrator. An empty or unusable list admits nobody as administrator and the ordinary rules continue.
+- Wildcards: `user/*.*` plus `access/*.*` with `allow_all_tenants=True`.
+- Recommended per service: `admin_scopes=("admin/*.*",)` with `allow_all_tenants=False`. Machine tokens that carry `access/*.*` stay
+  single-tenant, and administrators keep working with no identity-provider regrant. The exact set is also the only form fhir-server and
+  fhir-server-ui understand (they gate on `admin/` scopes).
+- `allowed_tenants` returns, for an administrator, `unrestricted=True`, `all_tenants=True`, `keys=clients.all_keys` (apply no filter,
+  including to records with no tenant tag); for the wildcard grant `all_tenants=True`, `keys=clients.all_keys`; for named tenants
+  `all_tenants=False` and those keys; for a denial no keys. `keys` never stands empty for "all".
 
 Fail-closed rules:
 
@@ -90,15 +103,16 @@ non-printing character, selects nothing. `slug_from_access_scope` is unchanged a
 
 ## 4. General scope checks (`scopes_satisfy`)
 
-For routes that name no tenant (gated on a scope alone). True when every required scope is covered by a held scope
+For routes that name no tenant (gated on a scope alone). Admin routes that name no tenant use `has_admin_scopes` (exact all-of match, unchanged from 3.5.0), not this function, which widens. True when every required scope is covered by a held scope
 (section 3.1) and no held scope, or piece of one, starts with a deny prefix (for example `patient/`). The deny wins
 over coverage. An empty, blank or non-string requirement or deny prefix returns False.
 
 ## 5. Residual risks
 
-- Admin widening: anyone holding `user/*.*` (or `system/*.*`) plus `access/*.*` is an administrator in a service that
-  passes `allow_all_tenants=True`. A holder of a broad wildcard plus `access/<slug>.*` reaches that tenant for any action.
-- Machine tokens (service and client-credentials) carry `access/*.*`; they reach every tenant if a service passes `True`.
+- Wildcard administrators: only in a service that chooses to rely on wildcards for administrators, anyone holding `user/*.*` (or
+  `system/*.*`) plus `access/*.*` is an administrator (`allow_all_tenants=True`). With the recommended `admin_scopes` setup no regrant is needed. A holder of a broad wildcard plus `access/<slug>.*` reaches that tenant for any action.
+- Machine tokens (service and client-credentials) carry `access/*.*`; they reach every tenant if a service passes `True`. With `False` (and `admin_scopes` configured) they are single-tenant or nothing and are not administrators.
+- An administrator is not checked against `clients.all_keys`: a mistyped tenant key is allowed for an administrator.
 - `.write` tenant selection is new grant semantics; it is not a substitute for patient-ownership checks.
 - Cached userinfo scopes outlive an entitlement change by up to the cache TTL.
 - A group claim sent as one string is split on spaces (section 2).
@@ -110,6 +124,7 @@ over coverage. An empty, blank or non-string requirement or deny prefix returns 
 | --- | --- |
 | Scope parsing, group claims, prefix stripping | `tests/auth/userinfo/test_oidc_userinfo_manager.py` |
 | `patient/` deny, exact and covering matches | `tests/authorization/test_scopes.py` |
+| Admin precedence, exact admin match, machine-token regression, selection shapes, admin dimension of the oracle | `tests/authorization/test_access_admin.py` |
 | Decision table, every scope combination against an independent oracle, `check_access` / `allowed_tenants` agreement, machine tokens, exact tenant key, junk input | `tests/authorization/test_access_check.py` |
 | Claim parsing | `tests/authorization/test_scopes_from_claims.py` |
 | Slug and tenant-selector parsing, ambiguity, wildcard | `tests/authorization/test_client_slugs.py` |

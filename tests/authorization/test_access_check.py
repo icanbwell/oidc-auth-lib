@@ -652,7 +652,7 @@ def test_allowed_tenants_returns_all_for_a_wildcard_and_the_named_set_otherwise(
         allow_all_tenants=False,
     )
 
-    assert everyone == TenantSelection(all_tenants=True, keys=frozenset())
+    assert everyone == TenantSelection(all_tenants=True, keys=ALL_KEYS)
     assert named == TenantSelection(all_tenants=False, keys=frozenset({"key-alpha", "key-beta"}))
     assert wildcard_off == TenantSelection(all_tenants=False, keys=frozenset({"key-alpha"}))
     assert nothing_to_select == TenantSelection(all_tenants=False, keys=frozenset())
