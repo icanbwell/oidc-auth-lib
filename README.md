@@ -202,6 +202,6 @@ This is part of the 4.0.0 breaking change: every consumer migration PR must upda
 5. **Claim parser change in `OidcUserInfoManager`.** List items of `scope` and `scp` are no longer split on spaces (see above): narrowing, fail closed.
 6. **`access/<slug>.*` selects for both actions: accepted risk (owner decision, 2026-12-02).** A live reader holding `access/<slug>.*` plus a write-covering
    resource scope (`user/*.*`, `user/<resource>.write`) gains tenant-scoped write after migration. The holder audit must include those holders.
-7. **`.write` tenant selection** is new grant semantics (not in the FHIR server's library behaviour here) and is unreviewed. It does not replace
+7. **`.write` tenant selection** (accepted by the owner on 2026-12-03, recorded on BAI-2233, with the justification that the FHIR server already implements this behavior: `getAccessCodesFromScopes` selects an `access/<code>` by the requested action) is new grant semantics (not in the FHIR server's library behaviour here) and is unreviewed. It does not replace
    patient-ownership checks such as `FhirWriteAuthorizationChecker`.
 8. **Administrators are allowed for any non-blank tenant key (owner decision, 2026-12-02).** An administrator is not checked against the client list, for writes as well as reads, so a mistyped tenant key is allowed. Every consumer with a write route must validate the tenant itself before writing, and `TenantSelection.unrestricted` must not drive a write filter or target.
