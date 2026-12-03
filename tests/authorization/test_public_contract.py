@@ -1,61 +1,39 @@
 """The public surface other services depend on: exported names, signatures, keyword-only parameters, defaults."""
 
+import dataclasses
 import inspect
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 
-import oidcauthlib.authorization as authorization
-from oidcauthlib.authorization import (
-    AdminAccess,
-    AdminTier,
-    ClientSlugResolver,
-    DenialReason,
-    has_admin_scopes,
-    has_patient_scope,
-    parse_client_keys_lenient,
-    parse_client_keys_strict,
-    resolve_admin_access,
-    scopes_satisfy,
-    slug_from_access_scope,
-    validate_reader_configuration,
+from oidcauthlib.authorization.access import (
+    AccessDecision,
+    AccessDenialReason,
+    TenantSelection,
+    allowed_tenants,
+    check_access,
 )
+from oidcauthlib.authorization.actions import AccessAction
+from oidcauthlib.authorization.claims import scopes_from_claims
+from oidcauthlib.authorization.client_keys import parse_client_keys_lenient, parse_client_keys_strict
+from oidcauthlib.authorization.client_slugs import ClientSlugResolver, slug_from_access_scope
+from oidcauthlib.authorization.scopes import has_admin_scopes, has_patient_scope, scopes_satisfy
 from oidcauthlib.authorization.client_slugs import ACCESS_SCOPE_SUFFIXES
-
-EXPECTED_ALL = {
-    "AdminAccess",
-    "AdminTier",
-    "ClientKeysFormatError",
-    "ClientSlugResolver",
-    "DenialReason",
-    "ReaderConfigurationError",
-    "has_admin_scopes",
-    "has_patient_scope",
-    "parse_client_keys_lenient",
-    "parse_client_keys_strict",
-    "resolve_admin_access",
-    "scopes_satisfy",
-    "slug_from_access_scope",
-    "validate_reader_configuration",
-}
-
-
-def test_the_package_exports_exactly_the_documented_names() -> None:
-    assert set(authorization.__all__) == EXPECTED_ALL
 
 
 @pytest.mark.parametrize(
     ("function", "parameters"),
     [
-        (resolve_admin_access, ["scopes", "admin_scopes", "reader_scopes", "clients", "allow_all_tenants"]),
-        (scopes_satisfy, ["held_scopes", "required_scopes", "deny_scope_prefixes"]),
+        (check_access, ["scopes", "tenant", "resource", "action", "clients", "allow_all_tenants", "admin_scopes"]),
+        (allowed_tenants, ["scopes", "resource", "action", "clients", "allow_all_tenants", "admin_scopes"]),
         (has_admin_scopes, ["scopes", "required_scopes"]),
+        (scopes_from_claims, ["claims"]),
+        (scopes_satisfy, ["held_scopes", "required_scopes", "deny_scope_prefixes"]),
         (has_patient_scope, ["scopes"]),
         (slug_from_access_scope, ["scope"]),
         (parse_client_keys_lenient, ["raw"]),
         (parse_client_keys_strict, ["raw"]),
-        (validate_reader_configuration, ["reader_scopes", "admin_scopes", "client_keys_raw"]),
     ],
     ids=lambda value: getattr(value, "__name__", ""),
 )
@@ -68,28 +46,13 @@ def test_every_public_function_takes_its_documented_parameters_by_keyword_only(
     assert all(parameter.kind is inspect.Parameter.KEYWORD_ONLY for parameter in signature.parameters.values())
 
 
+@pytest.mark.parametrize("function", [check_access, allowed_tenants])
+def test_allow_all_tenants_is_required_with_no_default(function: Callable[..., Any]) -> None:
+    assert inspect.signature(function).parameters["allow_all_tenants"].default is inspect.Parameter.empty
+
+
 def test_access_scope_suffixes_are_pinned() -> None:
     assert ACCESS_SCOPE_SUFFIXES == (".*", ".read")
-
-
-def test_allow_all_tenants_defaults_to_true() -> None:
-    assert inspect.signature(resolve_admin_access).parameters["allow_all_tenants"].default is True
-
-
-def test_omitting_allow_all_tenants_lets_the_wildcard_scope_select_every_client() -> None:
-    clients = ClientSlugResolver.from_client_keys(
-        clients={"Alpha": "synthetic-key-alpha", "Beta": "synthetic-key-beta"}
-    )
-
-    access = resolve_admin_access(
-        scopes=["user/chat.read", "access/*.*"],
-        admin_scopes=["admin/*.*"],
-        reader_scopes=["user/chat.read"],
-        clients=clients,
-    )
-
-    assert access.tier is AdminTier.READER
-    assert access.allowed_client_keys == clients.all_keys
 
 
 def test_scopes_satisfy_has_no_deny_prefix_by_default_and_requires_held_and_required_scopes() -> None:
@@ -100,20 +63,19 @@ def test_scopes_satisfy_has_no_deny_prefix_by_default_and_requires_held_and_requ
     assert tuple(parameters["deny_scope_prefixes"].default) == ()
 
 
-def test_scopes_satisfy_cannot_be_called_positionally() -> None:
+@pytest.mark.parametrize("function", [scopes_satisfy, check_access, allowed_tenants, scopes_from_claims])
+def test_functions_cannot_be_called_positionally(function: Callable[..., Any]) -> None:
     with pytest.raises(TypeError):
-        scopes_satisfy(["user/*.*"], ["user/chat.read"])  # type: ignore[call-arg]  # deliberately wrong call shape
+        function(["user/*.*"], ["user/chat.read"])
 
 
 @pytest.mark.parametrize(
     ("member", "value"),
     [
-        (DenialReason.PATIENT_SCOPE, "patient_scope"),
-        (DenialReason.NOT_A_READER, "not_a_reader"),
-        (DenialReason.NO_ACCESS_SCOPE, "no_access_scope"),
-        (DenialReason.UNMAPPED_ACCESS_SCOPE, "unmapped_access_scope"),
-        (AdminTier.ADMIN, "admin"),
-        (AdminTier.READER, "reader"),
+        (AccessDenialReason.PATIENT_SCOPE, "patient_scope"),
+        (AccessDenialReason.UNKNOWN_TENANT, "unknown_tenant"),
+        (AccessDenialReason.TENANT_NOT_SELECTED, "tenant_not_selected"),
+        (AccessDenialReason.MISSING_SCOPE, "missing_scope"),
     ],
 )
 def test_enum_values_are_stable_strings_services_may_store_or_use_as_labels(member: str, value: str) -> None:
@@ -121,27 +83,64 @@ def test_enum_values_are_stable_strings_services_may_store_or_use_as_labels(memb
 
 
 def test_denial_reasons_are_exactly_the_documented_four() -> None:
-    assert {reason.value for reason in DenialReason} == {
+    assert {reason.value for reason in AccessDenialReason} == {
         "patient_scope",
-        "not_a_reader",
-        "no_access_scope",
-        "unmapped_access_scope",
+        "unknown_tenant",
+        "tenant_not_selected",
+        "missing_scope",
     }
 
 
-def test_admin_access_exposes_its_three_fields_and_three_constructors() -> None:
-    fields = list(inspect.signature(AdminAccess).parameters)
+@pytest.mark.parametrize(
+    ("cls", "fields"),
+    [(AccessDecision, ["allowed", "reason"]), (TenantSelection, ["all_tenants", "keys", "unrestricted"])],
+)
+def test_the_result_types_are_frozen_dataclasses_with_the_documented_fields(cls: type, fields: list[str]) -> None:
+    assert [field.name for field in dataclasses.fields(cls)] == fields
+    assert cls.__dataclass_params__.frozen  # type: ignore[attr-defined]
 
-    assert fields == ["tier", "allowed_client_keys", "denial_reason"]
-    assert all(callable(getattr(AdminAccess, name)) for name in ("admin", "reader", "denied"))
+
+def test_the_keys_of_a_tenant_selection_stay_out_of_repr() -> None:
+    selection = TenantSelection(all_tenants=False, keys=frozenset({"synthetic-key-alpha"}))
+
+    assert "synthetic-key-alpha" not in repr(selection)
 
 
-def test_resolve_admin_access_never_raises_on_hostile_input() -> None:
-    access = resolve_admin_access(
+def test_an_allowed_decision_has_no_reason_and_a_denied_one_has_one() -> None:
+    with pytest.raises(ValueError):
+        AccessDecision(allowed=True, reason=AccessDenialReason.MISSING_SCOPE)
+    with pytest.raises(ValueError):
+        AccessDecision(allowed=False, reason=None)
+
+
+@pytest.mark.parametrize("function", [check_access, allowed_tenants])
+def test_admin_scopes_default_to_no_administrator(function: Callable[..., Any]) -> None:
+    assert tuple(inspect.signature(function).parameters["admin_scopes"].default) == ()
+
+
+def test_a_tenant_selection_keeps_its_keys_immutable_and_unrestricted_implies_all_tenants() -> None:
+    with pytest.raises(ValueError):
+        TenantSelection(all_tenants=False, keys=frozenset(), unrestricted=True)
+    with pytest.raises(TypeError):
+        TenantSelection(all_tenants=False, keys="synthetic-key-alpha")  # type: ignore[arg-type]  # off-type input
+    selection = TenantSelection(all_tenants=False, keys={"synthetic-key-alpha"})  # type: ignore[arg-type]  # a set
+    assert isinstance(selection.keys, frozenset)
+    assert selection.unrestricted is False
+
+
+def test_check_access_never_raises_on_hostile_input() -> None:
+    decision = check_access(
         scopes=[None, 1, "", "\x00", "access/\x00.*"],  # type: ignore[list-item]  # deliberately off-type input
-        admin_scopes=["admin/*.*"],
-        reader_scopes=["user/chat.read"],
+        tenant="\x00",
+        resource="\x00",
+        action="\x00",
         clients=ClientSlugResolver(),
+        allow_all_tenants=False,
     )
 
-    assert access.tier is None
+    assert decision.allowed is False
+
+
+def test_access_action_is_a_closed_string_enum_of_read_and_write() -> None:
+    assert [(member.name, member.value) for member in AccessAction] == [("READ", "read"), ("WRITE", "write")]
+    assert str(AccessAction.READ) == "read"

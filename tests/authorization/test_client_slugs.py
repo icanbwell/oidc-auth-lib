@@ -7,6 +7,7 @@ from oidcauthlib.authorization.client_slugs import (
     ClientSlugResolver,
     normalize_slug,
     slug_from_access_scope,
+    tenant_selector_from_access_scope,
 )
 
 
@@ -274,3 +275,50 @@ def test_names_that_differ_only_by_non_ascii_folding_are_distinct_clients() -> N
     assert resolver.keys_for(slug="strasse") == frozenset({"synthetic-key-2"})
     assert resolver.keys_for(slug="\u212a") == frozenset({"synthetic-key-3"})
     assert resolver.keys_for(slug="k") == frozenset({"synthetic-key-4"})
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ("access/alpha.*", ("alpha", "*")),
+        ("access/alpha.read", ("alpha", "read")),
+        ("access/alpha.write", ("alpha", "write")),
+        ("access/ALPHA.write", ("alpha", "write")),
+        ("access/*.*", ("*", "*")),
+        ("access/*.read", ("*", "read")),
+        ("access/*.write", ("*", "write")),
+        ("access/a.b.write", ("a.b", "write")),
+        ("access/alpha.rs", None),
+        ("access/alpha.Read", None),
+        ("access/alpha.WRITE", None),
+        ("access/alpha", None),
+        ("access/.write", None),
+        ("access/.*", None),
+        ("access/ alpha.write", None),
+        ("access/alpha .write", None),
+        ("access/al\tpha.write", None),
+        ("access/alpha​.write", None),
+        (" access/alpha.write", None),
+        ("access/alpha.write ", None),
+        ("Access/alpha.write", None),
+        ("user/alpha.write", None),
+        ("", None),
+    ],
+    ids=repr,
+)
+def test_tenant_selector_from_access_scope(scope: str, expected: tuple[str, str] | None) -> None:
+    assert tenant_selector_from_access_scope(scope=scope) == expected
+
+
+@pytest.mark.parametrize(
+    "scope", ["access/alpha.*", "access/alpha.read", "access/*.*", "access/*.read", "access/x.write"]
+)
+def test_slug_from_access_scope_contract_is_unchanged_next_to_the_selector(scope: str) -> None:
+    selector = tenant_selector_from_access_scope(scope=scope)
+    slug = slug_from_access_scope(scope=scope)
+
+    if scope.endswith(".write"):
+        assert slug is None
+    else:
+        assert selector is not None
+        assert slug == selector[0]

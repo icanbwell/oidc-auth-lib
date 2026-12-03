@@ -1,5 +1,8 @@
 """Which client keys an ``access/<slug>.*`` or ``access/<slug>.read`` scope selects.
 
+``slug_from_access_scope`` parses only the ``.*`` and ``.read`` suffixes and its contract is unchanged.
+``tenant_selector_from_access_scope`` is the separate, suffix-aware reader that also knows ``.write``.
+
 A slug is the text between ``access/`` and the trailing ``.*`` or ``.read`` of the scope. The
 prefix and suffix match exactly and case-sensitively, like the FHIR server's own
 ``access/`` check. The slug selects the client whose name, stripped and with ASCII
@@ -16,10 +19,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+from oidcauthlib.authorization.actions import ANY_ACTION, AccessAction
+
 logger = logging.getLogger(__name__)
 
 ACCESS_SCOPE_PREFIX = "access/"
-# The v1 suffixes that grant read. The reader tier is read-only, so ``.write`` and the others are not accepted.
+# The suffixes ``slug_from_access_scope`` accepts. ``.write`` is read only by ``tenant_selector_from_access_scope``.
 ACCESS_SCOPE_SUFFIXES = (".*", ".read")
 # ``access/*.*`` and ``access/*.read``: every client in the mapping, unless a caller opts out.
 WILDCARD_SLUG = "*"
@@ -42,17 +47,16 @@ def slug_from_access_scope(*, scope: str) -> str | None:
     """The slug of an ``access/<slug>.*`` or ``access/<slug>.read`` scope, normalized; ``None`` for any other scope.
 
     This follows the FHIR server's v1 suffix handling for ``access/`` scopes (``access/<code>.read`` grants
-    tenant ``<code>`` for reads, ``access/*.read`` is the wildcard code), restricted to the read-capable
-    suffixes because the reader tier is read-only. The suffix must be exactly ``.*`` or ``.read``.
+    tenant ``<code>`` for reads, ``access/*.read`` is the wildcard code), restricted to the
+    suffixes ``.*`` and ``.read``; the suffix must be exactly one of them.
     ``.write``, SMART v2 letter suffixes (``.rs``), a missing suffix (``access/demo``) and an empty slug
     (``access/.*``) all give ``None``.
 
     The ``access/`` prefix and the suffix match exactly and case-sensitively, so ``Access/Tenant.*``,
     ``ACCESS/TENANT.*`` and ``access/Tenant.Read`` give ``None``. The slug is normalized with
     ``normalize_slug``: ``access/Tenant.*`` and ``access/Tenant.read`` give ``tenant``, and ``access/*.*``
-    and ``access/*.read`` give ``*``. The scope is not stripped: a padded scope gives ``None``, because the
-    reader and administrator requirements match exactly and a held scope must not grant more than the
-    server would. For the same reason a slug with padding or a non-printing character gives ``None``: the raw
+    and ``access/*.read`` give ``*``. The scope is not stripped: a padded scope gives ``None``, because a
+    held scope must not grant more than the server would. For the same reason a slug with padding or a non-printing character gives ``None``: the raw
     text between the prefix and the suffix must equal its own ``strip()``, contain no whitespace character
     (space, tab, newline, no-break space) and be printable (so a zero-width space or a control character is
     refused). The FHIR server treats such a code as a different, non-matching code. Padding is only tolerated
@@ -75,6 +79,30 @@ def _normalized_clean_slug(*, raw: str) -> str | None:
     if not raw or raw != raw.strip() or not raw.isprintable() or any(char.isspace() for char in raw):
         return None
     return normalize_slug(slug=raw)
+
+
+# Suffix to the action it selects; ``*`` selects every action. Checked longest first.
+TENANT_SELECTOR_SUFFIXES = ((".write", AccessAction.WRITE), (".read", AccessAction.READ), (".*", ANY_ACTION))
+
+
+def tenant_selector_from_access_scope(*, scope: str) -> tuple[str, str] | None:
+    """``(slug, action)`` of an ``access/<slug>.<suffix>`` tenant scope; ``None`` for any other scope.
+
+    ``action`` is ``*`` for ``.*``, ``read`` for ``.read`` and ``write`` for ``.write``: the scope selects its
+    client for that action only (``*``: any action). The slug follows the same clean-slug and normalization rules
+    as ``slug_from_access_scope`` (exact case-sensitive prefix and suffix, no padding, no whitespace, printable),
+    and ``access/*.<suffix>`` gives the wildcard slug ``*``. SMART v2 letter suffixes, a missing suffix, an empty
+    slug and a padded scope give ``None``. ``.write`` selection is new grant semantics, unlike the FHIR server's
+    read-only treatment of ``access/`` suffixes handled by ``slug_from_access_scope`` (see ADR 0002).
+    """
+    if not scope.startswith(ACCESS_SCOPE_PREFIX):
+        return None
+    body = scope[len(ACCESS_SCOPE_PREFIX) :]
+    for suffix, action in TENANT_SELECTOR_SUFFIXES:
+        if body.endswith(suffix):
+            slug = _normalized_clean_slug(raw=body[: -len(suffix)])
+            return None if slug is None else (slug, action)
+    return None
 
 
 @dataclass(frozen=True)

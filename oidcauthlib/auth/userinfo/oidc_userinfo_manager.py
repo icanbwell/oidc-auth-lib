@@ -16,6 +16,7 @@ from oidcauthlib.auth.models.token import Token
 from oidcauthlib.auth.well_known_configuration.well_known_configuration_manager import (
     WellKnownConfigurationManager,
 )
+from oidcauthlib.authorization.claims import scopes_from_claims
 from oidcauthlib.open_telemetry.span_names import OidcOpenTelemetrySpanNames
 from oidcauthlib.utilities.logger.log_levels import SRC_LOG_LEVELS
 
@@ -55,7 +56,8 @@ class OidcUserInfoManager:
     - The userinfo endpoint is discovered through ``WellKnownConfigurationManager``.
     - Scopes are derived the way fhir-server-ui's ``jwtParser`` does: the ``scope`` claim (plus ``scp``,
       which Okta uses), the claims named in ``scope_claims``, and each claim named in ``group_claims``
-      with its values taken whole as scopes. Scopes are separated by the space character only (RFC 6749, as in the
+      with its values taken whole as scopes. A list item of ``scope``, ``scp`` or a configured scope claim is one scope, taken whole
+      (never split on spaces), exactly as ``oidcauthlib.authorization.claims.scopes_from_claims`` does. Scopes are separated by the space character only (RFC 6749, as in the
       FHIR server); commas, tabs and newlines do not separate grants, the result is
       de-duplicated, and ``scope_remove_prefixes`` are stripped (first match wins). Dropping those separators
       narrows what is parsed as grants; the ``patient/`` deny in ``oidcauthlib.authorization`` also looks inside
@@ -67,7 +69,9 @@ class OidcUserInfoManager:
       ``oidc-userinfo-scopes:<issuer>:<client_id>:<sub>|v<CACHE_VERSION>`` (each segment percent-encoded). The token's own scopes are always
       re-derived from the presented token, so a narrower token never inherits a broader cached set.
       Bumping ``CACHE_VERSION`` obsoletes every existing entry (it was bumped to 2 so entries built by the earlier
-      comma-splitting parser are not reused).
+      comma-splitting parser are not reused, and to 3 so entries built by the 3.x parser, which split a list item of
+      ``scope``, ``scp`` or a configured scope claim on spaces, are not reused: such an entry could still hold grants
+      the current parser no longer produces).
     - A token without ``sub`` or without an issuer is never cached: the key would be shared by every user of
       the client, or by every provider that issues tokens without ``iss``.
     - An empty scope list is never cached: it is also what an account with no scopes looks like, and
@@ -83,7 +87,7 @@ class OidcUserInfoManager:
     caller decides whether to fail closed or degrade.
     """
 
-    CACHE_VERSION = 2
+    CACHE_VERSION = 3
     _KEY_PREFIX = "oidc-userinfo-scopes"
 
     def __init__(
@@ -302,11 +306,12 @@ class OidcUserInfoManager:
         """Scopes carried by ``claims`` (a token's payload or a userinfo response)."""
         scopes: list[str] = []
 
-        for claim_name in ("scope", "scp"):
-            scopes.extend(self._claim_values(value=claims.get(claim_name)))
+        # One parser for every scope claim: ``scopes_from_claims`` (strings split on the space character, list
+        # items taken whole).
+        scopes.extend(scopes_from_claims(claims=claims))
 
         for claim_name in self._scope_claims:
-            scopes.extend(self._claim_values(value=claims.get(claim_name)))
+            scopes.extend(scopes_from_claims(claims={"scope": claims.get(claim_name)}))
 
         for claim_name in self._group_claims:
             scopes.extend(self._group_values(value=claims.get(claim_name)))
@@ -317,32 +322,19 @@ class OidcUserInfoManager:
         return scopes
 
     @staticmethod
-    def _claim_values(*, value: Any) -> list[str]:
-        """String or list claim value as separate scopes, split on the space character only (RFC 6749).
-
-        Like the FHIR server, commas, tabs and newlines are not separators; empty pieces are dropped. Non-string
-        list items are ignored. This narrows what is parsed as grants: ``a,b`` is one scope. It does not narrow the
-        ``patient/`` deny, which also looks inside whitespace- and comma-separated pieces of a scope string.
-        """
-        if isinstance(value, str):
-            return [piece for piece in value.split(" ") if piece]
-        if isinstance(value, list):
-            return [piece for item in value if isinstance(item, str) for piece in item.split(" ") if piece]
-        return []
-
-    @staticmethod
     def _group_values(*, value: Any) -> list[str]:
         """A group claim as scopes: a string is a space-separated list, each non-blank list item, trimmed, is one scope.
 
         A list item is one group name, not a list of scopes: splitting it on spaces would let a group named
         ``Support user/chat.read`` grant ``user/chat.read``. A name that contains a space therefore stays one
         scope that no exact or wildcard requirement matches, while the ``patient/`` deny still looks inside it.
-        A claim given as one string has no item boundaries, so it is split on the space character like ``scope``.
+        A claim given as one string has no item boundaries, so it is split on the space character like ``scope``
+        (through ``scopes_from_claims``).
         Non-string and blank entries are ignored.
         """
         if isinstance(value, list):
             return [item.strip() for item in value if isinstance(item, str) and item.strip()]
-        return OidcUserInfoManager._claim_values(value=value)
+        return list(scopes_from_claims(claims={"scope": value}))
 
     def _strip_prefix(self, *, scope: str) -> str:
         """``scope`` with the first matching prefix removed from each whitespace- or comma-separated piece.

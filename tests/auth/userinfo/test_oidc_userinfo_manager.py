@@ -16,18 +16,15 @@ from oidcauthlib.auth.well_known_configuration.well_known_configuration_cache_re
 from oidcauthlib.auth.well_known_configuration.well_known_configuration_manager import (
     WellKnownConfigurationManager,
 )
-from oidcauthlib.authorization import (
-    AdminTier,
-    ClientSlugResolver,
-    DenialReason,
-    has_patient_scope,
-    resolve_admin_access,
-)
+from oidcauthlib.authorization.access import AccessDenialReason, check_access
+from oidcauthlib.authorization.claims import scopes_from_claims
+from oidcauthlib.authorization.client_slugs import ClientSlugResolver
+from oidcauthlib.authorization.scopes import has_patient_scope
 
 ISSUER = "https://issuer.example.com"
 USERINFO_URL = f"{ISSUER}/userinfo"
 COLLECTION = "oidc-user-info-cache"
-KEY = "oidc-userinfo-scopes:https%3A%2F%2Fissuer.example.com:client-a:user-1|v2"
+KEY = "oidc-userinfo-scopes:https%3A%2F%2Fissuer.example.com:client-a:user-1|v3"
 
 
 def _auth_config(
@@ -143,9 +140,9 @@ class TestBuildScopes:
             ({"scope": "   "}, []),
             ({"scope": "a\tb"}, ["a\tb"]),
             ({"scope": "a\nb c"}, ["a\nb", "c"]),
-            ({"scp": ["d,e", "f g", " h "]}, ["d,e", "f", "g", "h"]),
+            ({"scp": ["d,e", "f g", " h "]}, ["d,e", "f g", " h "]),
             ({"scp": ["a", 1, None, {"x": 1}, ["y"], "b"]}, ["a", "b"]),
-            ({"scope": "a b", "scp": ["b c"]}, ["a", "b", "c"]),
+            ({"scope": "a b", "scp": ["b c"]}, ["a", "b", "b c"]),
         ],
     )
     def test_scopes_are_separated_by_the_space_character_only(
@@ -213,15 +210,17 @@ class TestBuildScopes:
         manager = _Fixture().manager(scope_claims=[], group_claims=["groups"], scope_remove_prefixes=["fhir/prod/"])
 
         scopes = manager.build_scopes(claims=claims)
-        access = resolve_admin_access(
+        decision = check_access(
             scopes=scopes,
-            admin_scopes=["admin"],
-            reader_scopes=["user/chat.read"],
+            tenant="synthetic-key",
+            resource="chat",
+            action="read",
             clients=ClientSlugResolver.from_client_keys(clients={"Alpha": "synthetic-key"}),
+            allow_all_tenants=False,
         )
 
         assert has_patient_scope(scopes=scopes)
-        assert access.denial_reason is DenialReason.PATIENT_SCOPE
+        assert decision.reason is AccessDenialReason.PATIENT_SCOPE
 
     def test_prefix_stripping_keeps_an_item_with_separators_whole_and_never_grants_a_piece_of_it(self) -> None:
         manager = _Fixture().manager(group_claims=["groups"], scope_remove_prefixes=["fhir/prod/"])
@@ -338,13 +337,18 @@ class TestBuildScopesEdgeCases:
         clients = ClientSlugResolver.from_client_keys(clients={"Demo": "synthetic-key"})
         scopes = _Fixture().manager().build_scopes(claims={"scope": f"admin/*.* user/chat.read access/demo.* {hidden}"})
 
-        access = resolve_admin_access(
-            scopes=scopes, admin_scopes=["admin/*.*"], reader_scopes=["user/chat.read"], clients=clients
+        decision = check_access(
+            scopes=scopes,
+            tenant="synthetic-key",
+            resource="chat",
+            action="read",
+            clients=clients,
+            allow_all_tenants=False,
         )
 
         assert hidden in scopes
-        assert access.tier is None
-        assert access.denial_reason is DenialReason.PATIENT_SCOPE
+        assert decision.allowed is False
+        assert decision.reason is AccessDenialReason.PATIENT_SCOPE
 
     def test_scopes_keep_their_case(self) -> None:
         scopes = _Fixture().manager().build_scopes(claims={"scope": "User/Chat.Read user/chat.read"})
@@ -422,28 +426,62 @@ class TestBuildScopesEdgeCases:
         manager = _Fixture().manager(scope_remove_prefixes=["fhir/"])
         scopes = manager.build_scopes(claims={"scope": "fhir/ fhir/user/other.read"})
 
-        access = resolve_admin_access(
+        decision = check_access(
             scopes=scopes,
-            admin_scopes=["admin/*.*"],
-            reader_scopes=["user/chat.read"],
+            tenant="synthetic-key-alpha",
+            resource="chat",
+            action="read",
             clients=ClientSlugResolver.from_client_keys(clients={"Alpha": "synthetic-key-alpha"}),
+            allow_all_tenants=False,
         )
 
-        assert access.tier is not AdminTier.ADMIN
-        assert access.tier is None
+        assert decision.allowed is False
 
     def test_patient_scope_from_any_claim_reaches_the_decision_and_denies(self) -> None:
         manager = _Fixture().manager(group_claims=["groups"])
         scopes = manager.build_scopes(claims={"scope": "admin/*.*", "groups": ["patient/*.read"]})
 
-        access = resolve_admin_access(
+        decision = check_access(
             scopes=scopes,
-            admin_scopes=["admin/*.*"],
-            reader_scopes=["user/chat.read"],
+            tenant="synthetic-key",
+            resource="chat",
+            action="read",
             clients=ClientSlugResolver(),
+            allow_all_tenants=False,
         )
 
-        assert access.denial_reason is DenialReason.PATIENT_SCOPE
+        assert decision.reason is AccessDenialReason.PATIENT_SCOPE
+
+
+class TestOneClaimParser:
+    @pytest.mark.parametrize(
+        "claims",
+        [
+            {"scope": "user/chat.read access/alpha.*"},
+            {"scope": ["Support user/chat.read"]},
+            {"scp": ["user/chat.read access/alpha.*", "  user/chat.read"]},
+            {"scope": "a,b\tc  d", "scp": ["d", "e f", "", None, 3]},
+            {"scope": 5, "scp": None},
+        ],
+        ids=repr,
+    )
+    def test_build_scopes_and_scopes_from_claims_agree_for_scope_and_scp(self, claims: dict[str, Any]) -> None:
+        assert _Fixture().manager().build_scopes(claims=claims) == list(scopes_from_claims(claims=claims))
+
+    def test_a_list_item_with_a_space_never_grants_the_scope_after_the_space(self) -> None:
+        manager = _Fixture().manager(scope_claims=["extra"])
+        scopes = manager.build_scopes(claims={"scope": ["Support user/chat.read"], "extra": ["Ops access/alpha.*"]})
+        decision = check_access(
+            scopes=scopes,
+            tenant="synthetic-key",
+            resource="chat",
+            action="read",
+            clients=ClientSlugResolver.from_client_keys(clients={"Alpha": "synthetic-key"}),
+            allow_all_tenants=False,
+        )
+
+        assert scopes == ["Support user/chat.read", "Ops access/alpha.*"]
+        assert decision.allowed is False
 
 
 class TestBuildCacheKey:
@@ -453,7 +491,7 @@ class TestBuildCacheKey:
     def test_missing_client_id_is_an_empty_segment(self) -> None:
         assert (
             OidcUserInfoManager.build_cache_key(issuer="i", client_id=None, subject="user-1")
-            == "oidc-userinfo-scopes:i::user-1|v2"
+            == "oidc-userinfo-scopes:i::user-1|v3"
         )
 
     @pytest.mark.parametrize("issuer", [None, ""])
@@ -610,7 +648,7 @@ class TestGetScopes:
         scopes = await fx.manager().get_scopes_from_user_info_async(access_token=token)
         assert scopes == ["openid", "access/*.*", "team/admins"]
         assert await fx.store.get(KEY, collection=COLLECTION) == {
-            "cache_version": 2,
+            "cache_version": 3,
             "client_id": None,
             "value": {"scopes": ["access/*.*", "team/admins"]},
         }
@@ -640,7 +678,7 @@ class TestGetScopes:
         await fx.store.put(
             KEY,
             {
-                "cache_version": 2,
+                "cache_version": 3,
                 "client_id": None,
                 "value": {"scopes": ["x/y"]},
                 "extra": 1,
@@ -654,9 +692,9 @@ class TestGetScopes:
         "raw",
         [
             {"unexpected": "shape"},
-            {"cache_version": 2, "client_id": None, "value": {}},
-            {"cache_version": 2, "client_id": None, "value": {"scopes": "a"}},
-            {"cache_version": 2, "client_id": None, "value": {"scopes": [1]}},
+            {"cache_version": 3, "client_id": None, "value": {}},
+            {"cache_version": 3, "client_id": None, "value": {"scopes": "a"}},
+            {"cache_version": 3, "client_id": None, "value": {"scopes": [1]}},
         ],
     )
     async def test_invalid_entry_is_refetched_and_overwritten_without_logging_the_subject(
@@ -675,14 +713,24 @@ class TestGetScopes:
         assert "invalid" in caplog.text
         assert "user-1" not in caplog.text
 
-    async def test_other_cache_version_is_a_miss(self) -> None:
+    @pytest.mark.parametrize("old_version", [1, 2])
+    async def test_an_entry_written_by_an_older_parser_is_never_read(self, old_version: int) -> None:
+        # Version 2 entries were written by the 3.x parser, which split a list item of ``scope`` on spaces;
+        # they can hold grants the current parser no longer produces, so the key moved to v3.
         fx = _Fixture()
         await fx.store.put(
-            KEY.replace("|v2", "|v1"),
-            {"cache_version": 1, "client_id": None, "value": {"scopes": ["stale"]}},
+            KEY.replace("|v3", f"|v{old_version}"),
+            {"cache_version": old_version, "client_id": None, "value": {"scopes": ["stale/grant.read"]}},
             collection=COLLECTION,
         )
-        assert "access/*.*" in await fx.manager().get_scopes_from_user_info_async(access_token=_token())
+
+        scopes = await fx.manager().get_scopes_from_user_info_async(access_token=_token())
+
+        assert "stale/grant.read" not in scopes
+        assert "access/*.*" in scopes
+
+    def test_the_cache_version_is_3_after_the_parser_stopped_splitting_list_items(self) -> None:
+        assert OidcUserInfoManager.CACHE_VERSION == 3
 
     async def test_token_without_subject_is_not_cached(self) -> None:
         fx = _Fixture()
@@ -755,7 +803,7 @@ class TestGetScopes:
         claims = {"sub": "a@example.com", "uid": "00u1", "client_id": "client-a", "iss": ISSUER}
         await manager.get_scopes_from_user_info_async(access_token=_token(claims=claims))
         assert await fx.store.keys(collection=COLLECTION) == [
-            "oidc-userinfo-scopes:https%3A%2F%2Fissuer.example.com:client-a:00u1|v2"
+            "oidc-userinfo-scopes:https%3A%2F%2Fissuer.example.com:client-a:00u1|v3"
         ]
         assert await manager.get_scopes_from_user_info_async(access_token=_token(claims=claims)) == ["access/*.*"]
         assert len(fx.requests) == 1

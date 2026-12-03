@@ -8,7 +8,6 @@ from oidcauthlib.authorization.scopes import (
     has_admin_scopes,
     has_blank_scope,
     has_patient_scope,
-    has_reader_scopes,
     normalize_scope,
     scope_covers,
     scopes_satisfy,
@@ -38,24 +37,6 @@ def test_has_patient_scope(scopes: list[str], expected: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    ("scopes", "required", "expected"),
-    [
-        (["example/admin"], ["example/admin"], True),
-        (["example/admin", "other"], ["example/admin"], True),
-        (["example/admin"], ["example/admin", "example/second"], False),
-        (["example/other"], ["example/admin"], False),
-        (["example/admin"], [], False),
-        ([], ["example/admin"], False),
-        (["example/admin", "patient/x"], ["example/admin"], False),
-        (["example/admin", " Patient/x"], ["example/admin"], False),
-        (["Example/Admin"], ["example/admin"], False),
-    ],
-)
-def test_has_admin_scopes(scopes: list[str], required: list[str], expected: bool) -> None:
-    assert has_admin_scopes(scopes=scopes, required_scopes=required) is expected
-
-
-@pytest.mark.parametrize(
     ("scopes", "expected"),
     [
         ([""], True),
@@ -73,43 +54,12 @@ def test_has_blank_scope(scopes: list[str], expected: bool) -> None:
     assert has_blank_scope(scopes=scopes) is expected
 
 
-@pytest.mark.parametrize("required", [[""], [" "], ["example/admin", ""]])
-def test_a_blank_required_scope_admits_nobody_even_when_the_held_scopes_contain_a_blank(required: list[str]) -> None:
-    held = "example/admin  other".split(" ")
-
-    assert "" in held
-    assert has_admin_scopes(scopes=held, required_scopes=required) is False
-
-
 @pytest.mark.parametrize(
     ("scope", "expected"),
     [("  Example/Admin ", "example/admin"), ("STRASSE", "strasse"), ("Straße", "strasse"), ("", "")],
 )
 def test_normalize_scope(scope: str, expected: str) -> None:
     assert normalize_scope(scope=scope) == expected
-
-
-@pytest.mark.parametrize("required", [["\u200b"], ["\ufeff"], [None], ["example/admin", "\u200b"]])
-def test_an_invisible_or_non_string_required_scope_admits_nobody(required: list[str]) -> None:
-    held = ["example/admin", "\u200b", "\ufeff"]
-
-    assert has_admin_scopes(scopes=held, required_scopes=required) is False
-
-
-def test_non_string_held_scopes_are_ignored_by_the_predicates() -> None:
-    held: list[str] = ["example/admin", None, 5]  # type: ignore[list-item]  # deliberately off-type input
-    assert has_admin_scopes(scopes=held, required_scopes=["example/admin"]) is True
-    assert has_patient_scope(scopes=held) is False
-
-
-def test_a_one_shot_iterator_requirement_is_read_once_and_never_admits_everyone() -> None:
-    requirement = (scope for scope in ["example/admin"])
-
-    first = has_admin_scopes(scopes=["example/admin"], required_scopes=requirement)  # type: ignore[arg-type]  # deliberately off-type input
-    second = has_admin_scopes(scopes=["other"], required_scopes=iter(()))  # type: ignore[arg-type]  # deliberately off-type input
-
-    assert first is True
-    assert second is False
 
 
 @pytest.mark.parametrize(
@@ -193,38 +143,6 @@ def test_a_one_shot_iterator_requirement_is_read_once_and_never_admits_everyone(
 )
 def test_scope_covers(held: str, required: str, expected: bool) -> None:
     assert scope_covers(held=held, required=required) is expected
-
-
-@pytest.mark.parametrize(
-    ("scopes", "required", "expected"),
-    [
-        (["user/*.*"], ["user/chat.read"], True),
-        (["user/*.read", "access/x.*"], ["user/chat.read"], True),
-        (["user/*.*"], ["user/chat.read", "user/other.read"], True),
-        (["user/chat.*"], ["user/chat.read", "user/other.read"], False),
-        (["user/chat.read", "user/other.read"], ["user/chat.read", "user/other.read"], True),
-        (["user/*.write"], ["user/chat.read"], False),
-        ([], ["user/chat.read"], False),
-        (["user/*.*"], [], False),
-        (["user/*.*"], [""], False),
-        (["user/*.*"], ["   "], False),
-        ([], [], False),
-    ],
-)
-def test_has_reader_scopes(scopes: list[str], required: list[str], expected: bool) -> None:
-    assert has_reader_scopes(scopes=scopes, required_scopes=required) is expected
-
-
-def test_has_reader_scopes_ignores_non_string_held_entries() -> None:
-    held: list[object] = [None, 3, "user/*.*"]
-
-    assert has_reader_scopes(scopes=held, required_scopes=["user/chat.read"])  # type: ignore[arg-type]
-
-
-def test_administrator_scopes_stay_an_exact_match() -> None:
-    # Only the reader check understands wildcards: a held wildcard never satisfies an administrator scope.
-    assert not has_admin_scopes(scopes=["admin/*.*"], required_scopes=["admin/chat.read"])
-    assert not has_admin_scopes(scopes=["user/*.*"], required_scopes=["user/chat.read"])
 
 
 # An independent statement of the rule, written as a regular expression so it shares no code with
@@ -404,13 +322,6 @@ def test_scopes_satisfy_does_not_mutate_inputs_and_accepts_one_shot_iterables() 
     assert scopes_satisfy(held_scopes=iter(held), required_scopes=iter(required), deny_scope_prefixes=iter(deny))
 
 
-def test_scopes_satisfy_is_exported() -> None:
-    from oidcauthlib import authorization
-
-    assert authorization.scopes_satisfy is scopes_satisfy
-    assert "scopes_satisfy" in authorization.__all__
-
-
 @pytest.mark.parametrize(
     ("held", "required", "deny", "expected"),
     [
@@ -426,24 +337,6 @@ def test_scopes_satisfy_treats_system_and_user_alike_and_patient_still_denies(
     held: list[str], required: list[str], deny: list[str], expected: bool
 ) -> None:
     assert scopes_satisfy(held_scopes=held, required_scopes=required, deny_scope_prefixes=deny) is expected
-
-
-@pytest.mark.parametrize(
-    ("held", "required", "expected"),
-    [
-        (["system/*.*"], ["user/chat.read"], True),
-        (["system/chat.read"], ["user/chat.read", "user/other.read"], False),
-        (["system/*.*", "user/other.read"], ["user/chat.read", "user/other.read"], True),
-    ],
-)
-def test_has_reader_scopes_treats_system_as_user(held: list[str], required: list[str], expected: bool) -> None:
-    assert has_reader_scopes(scopes=held, required_scopes=required) is expected
-
-
-@pytest.mark.parametrize("held", [["system/*.*"], ["system/admin.read"], ["system/chat.read"]])
-def test_system_scopes_never_satisfy_an_exact_administrator_requirement(held: list[str]) -> None:
-    assert not has_admin_scopes(scopes=held, required_scopes=["user/*.*"])
-    assert not has_admin_scopes(scopes=held, required_scopes=["admin/*.*"])
 
 
 # --- Predicates over generated (held, required) pairs, checked against an independent reference. -------------
@@ -514,18 +407,6 @@ def _reference_satisfy(*, held: list[object], required: list[object], deny: list
     return all(any(_oracle_covers(held=have, required=need) for have in strings) for need in required)  # type: ignore[arg-type]
 
 
-def test_has_reader_scopes_agrees_with_an_independent_reference_over_a_generated_grid() -> None:
-    mismatches = [
-        (held, required)
-        for held in _held_sets()
-        for required in _required_lists()
-        if has_reader_scopes(scopes=held, required_scopes=required)  # type: ignore[arg-type]
-        != _reference_reader(held=held, required=required)
-    ]
-
-    assert mismatches == []
-
-
 @pytest.mark.parametrize(
     "deny", [[], ["patient/"], ["patient/", "admin/"], [" Patient/"], ["user/chat"], [""], [None]], ids=repr
 )
@@ -560,25 +441,6 @@ def test_has_patient_scope_agrees_with_an_independent_reference_over_a_generated
             isinstance(entry, str) and any(word.startswith("patient/") for word in _reference_words(entry))
             for entry in held
         )
-    ]
-
-    assert mismatches == []
-
-
-def test_has_admin_scopes_agrees_with_an_independent_reference_over_a_generated_grid() -> None:
-    def reference(held: list[object], required: list[object]) -> bool:
-        if not required or any(_reference_blank(entry) for entry in required):
-            return False
-        strings = {entry for entry in held if isinstance(entry, str)}
-        if any(word.startswith("patient/") for entry in strings for word in _reference_words(entry)):
-            return False
-        return set(required) <= strings
-
-    mismatches = [
-        (held, required)
-        for held in _held_sets()
-        for required in _required_lists()
-        if has_admin_scopes(scopes=held, required_scopes=required) != reference(held, required)  # type: ignore[arg-type]
     ]
 
     assert mismatches == []
@@ -663,6 +525,91 @@ def test_scopes_satisfy_deny_prefix_ignores_lookalikes(scope: str) -> None:
     )
 
 
+@pytest.mark.parametrize("held", ["user/chat.read,user/*.*", "openid\tuser/*.*", "user/*.*\nopenid"], ids=repr)
+def test_grant_matching_does_not_look_inside_pieces(held: str) -> None:
+    assert scopes_satisfy(held_scopes=[held], required_scopes=["user/chat.read"]) is False
+
+
+@pytest.mark.parametrize(
+    ("scopes", "required", "expected"),
+    [
+        (["example/admin"], ["example/admin"], True),
+        (["example/admin", "other"], ["example/admin"], True),
+        (["example/admin"], ["example/admin", "example/second"], False),
+        (["example/other"], ["example/admin"], False),
+        (["example/admin"], [], False),
+        ([], ["example/admin"], False),
+        (["example/admin", "patient/x"], ["example/admin"], False),
+        (["example/admin", " Patient/x"], ["example/admin"], False),
+        (["Example/Admin"], ["example/admin"], False),
+    ],
+)
+def test_has_admin_scopes(scopes: list[str], required: list[str], expected: bool) -> None:
+    assert has_admin_scopes(scopes=scopes, required_scopes=required) is expected
+
+
+@pytest.mark.parametrize("required", [[""], [" "], ["example/admin", ""]])
+def test_a_blank_required_scope_admits_nobody_even_when_the_held_scopes_contain_a_blank(required: list[str]) -> None:
+    held = "example/admin  other".split(" ")
+
+    assert "" in held
+    assert has_admin_scopes(scopes=held, required_scopes=required) is False
+
+
+@pytest.mark.parametrize("required", [["\u200b"], ["\ufeff"], [None], ["example/admin", "\u200b"]])
+def test_an_invisible_or_non_string_required_scope_admits_nobody(required: list[str]) -> None:
+    held = ["example/admin", "\u200b", "\ufeff"]
+
+    assert has_admin_scopes(scopes=held, required_scopes=required) is False
+
+
+def test_non_string_held_scopes_are_ignored_by_the_predicates() -> None:
+    held: list[str] = ["example/admin", None, 5]  # type: ignore[list-item]  # deliberately off-type input
+    assert has_admin_scopes(scopes=held, required_scopes=["example/admin"]) is True
+    assert has_patient_scope(scopes=held) is False
+
+
+def test_a_one_shot_iterator_requirement_is_read_once_and_never_admits_everyone() -> None:
+    requirement = (scope for scope in ["example/admin"])
+
+    first = has_admin_scopes(scopes=["example/admin"], required_scopes=requirement)  # type: ignore[arg-type]  # deliberately off-type input
+    second = has_admin_scopes(scopes=["other"], required_scopes=iter(()))  # type: ignore[arg-type]  # deliberately off-type input
+
+    assert first is True
+    assert second is False
+
+
+def test_administrator_scopes_stay_an_exact_match() -> None:
+    # Only the reader check understands wildcards: a held wildcard never satisfies an administrator scope.
+    assert not has_admin_scopes(scopes=["admin/*.*"], required_scopes=["admin/chat.read"])
+    assert not has_admin_scopes(scopes=["user/*.*"], required_scopes=["user/chat.read"])
+
+
+@pytest.mark.parametrize("held", [["system/*.*"], ["system/admin.read"], ["system/chat.read"]])
+def test_system_scopes_never_satisfy_an_exact_administrator_requirement(held: list[str]) -> None:
+    assert not has_admin_scopes(scopes=held, required_scopes=["user/*.*"])
+    assert not has_admin_scopes(scopes=held, required_scopes=["admin/*.*"])
+
+
+def test_has_admin_scopes_agrees_with_an_independent_reference_over_a_generated_grid() -> None:
+    def reference(held: list[object], required: list[object]) -> bool:
+        if not required or any(_reference_blank(entry) for entry in required):
+            return False
+        strings = {entry for entry in held if isinstance(entry, str)}
+        if any(word.startswith("patient/") for entry in strings for word in _reference_words(entry)):
+            return False
+        return set(required) <= strings
+
+    mismatches = [
+        (held, required)
+        for held in _held_sets()
+        for required in _required_lists()
+        if has_admin_scopes(scopes=held, required_scopes=required) != reference(held, required)  # type: ignore[arg-type]
+    ]
+
+    assert mismatches == []
+
+
 @pytest.mark.parametrize("scope", HIDDEN_PATIENT_SCOPES)
 def test_has_admin_scopes_is_false_when_a_patient_piece_is_hidden_in_a_scope_string(scope: str) -> None:
     assert has_admin_scopes(scopes=["example/admin"], required_scopes=["example/admin"]) is True
@@ -672,9 +619,3 @@ def test_has_admin_scopes_is_false_when_a_patient_piece_is_hidden_in_a_scope_str
 @pytest.mark.parametrize("scope", NOT_PATIENT_SCOPES[:-1])
 def test_has_admin_scopes_ignores_patient_lookalikes(scope: str) -> None:
     assert has_admin_scopes(scopes=["example/admin", scope], required_scopes=["example/admin"]) is True
-
-
-@pytest.mark.parametrize("held", ["openid\tuser/chat.read", "openid,user/chat.read", "user/chat.read,"])
-def test_grant_matching_does_not_look_inside_pieces(held: str) -> None:
-    assert scopes_satisfy(held_scopes=[held], required_scopes=["user/chat.read"]) is False
-    assert has_reader_scopes(scopes=[held], required_scopes=["user/chat.read"]) is False
