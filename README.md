@@ -183,7 +183,7 @@ This is part of the 4.0.0 breaking change: every consumer migration PR must upda
   `allow_all_tenants` required with no default, space-only claim parsing, and the `patient/` deny first. EA's agreement to skipping the TDR
   is not recorded (org policy requires EA approval for an exception).
 - One 4.0.0 PR (no split). X2 (EA: clean break versus expand-contract) remains open as EA's call, and no EA review of the removal is recorded.
-- No Jira ticket has been filed for this work; commits keep using BAI-2168 (the merged 3.5.0 ticket) until the owner says otherwise.
+- Jira ticket: BAI-2233 (filed 2026-12-03) tracks this work; earlier commits used BAI-2168 (the merged 3.5.0 ticket) and are not rewritten.
 
 ### Security risks (review before adopting 4.0.0)
 
