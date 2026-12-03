@@ -157,7 +157,7 @@ explicitly at each call site. Kept: `ClientSlugResolver`, `slug_from_access_scop
 ### Import paths changed (4.0.0, breaking)
 
 The `__init__.py` files of `oidcauthlib/authorization` and `oidcauthlib/cache_gate` are intentionally empty (project convention), so there is no package-level import for either package any more.
-This is part of the 4.0.0 breaking change: every consumer migration PR must update its imports to the submodule path.
+This is part of the 4.0.0 breaking change: every consumer migration PR must update its imports to the submodule path. For `oidcauthlib.cache_gate` this affects `baileyai` (`VersionGate`, `baileyai/services/release_cache_gate_service.py`) and `baileyai-skills-service` (`VersionGate`, `container/container_factory.py`, `mcp_servers/skills_initialization.py`, `mcp_servers/tool_catalog/registry_loader.py` and two test files), even though neither uses a removed authorization name; emptying `cache_gate/__init__.py` was an explicit owner instruction (2026-12-02), accepted as part of the major release, and it belongs in the EA clean-break question (X2).
 
 | Name | Old import (3.x) | New import (4.0.0) |
 | --- | --- | --- |
@@ -204,3 +204,4 @@ This is part of the 4.0.0 breaking change: every consumer migration PR must upda
    resource scope (`user/*.*`, `user/<resource>.write`) gains tenant-scoped write after migration. The holder audit must include those holders.
 7. **`.write` tenant selection** is new grant semantics (not in the FHIR server's library behaviour here) and is unreviewed. It does not replace
    patient-ownership checks such as `FhirWriteAuthorizationChecker`.
+8. **Administrators are allowed for any non-blank tenant key (owner decision, 2026-12-02).** An administrator is not checked against the client list, for writes as well as reads, so a mistyped tenant key is allowed. Every consumer with a write route must validate the tenant itself before writing, and `TenantSelection.unrestricted` must not drive a write filter or target.

@@ -117,6 +117,9 @@ class TenantSelection:
 
     * ``unrestricted``: an administrator (see ``admin_scopes``). Apply no tenant filter at all, which also
       includes records that carry no tenant tag, as the 3.5.0 administrator tier did. Implies ``all_tenants``.
+      Use it for read filters only. It must not drive a write filter or a write target: an administrator is
+      allowed for a tenant key that is not in the client list, so a write route must validate the tenant
+      itself (owner decision, 2026-12-02).
     * ``all_tenants``: every client in the resolver that was passed to ``allowed_tenants`` (the wildcard grant, or
       an administrator). ``keys`` then holds ``clients.all_keys``; it is never an empty set standing for "all".
     * otherwise ``keys`` is the exact set of client keys, and an empty set means no tenant (a denial).
@@ -286,7 +289,8 @@ def check_access(
             and no ``system/`` alias, see ``has_admin_scopes``), the caller is an administrator and is allowed
             for any resource, action and non-blank tenant. An administrator is NOT checked against
             ``clients.all_keys``, as the 3.5.0 administrator tier was unrestricted: a mistyped tenant key is
-            allowed for an administrator. An empty or unusable list admits nobody as administrator and the
+            allowed for an administrator, for writes as well as reads. A consumer with a write route must
+            validate the tenant itself (for example against ``clients.all_keys``); the library does not. An empty or unusable list admits nobody as administrator and the
             ordinary rules continue.
 
     Raises ``TypeError`` only for a bare ``str`` or ``bytes`` as ``scopes``. Any other input that is not usable
