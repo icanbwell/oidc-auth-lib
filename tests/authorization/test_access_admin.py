@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+import oidcauthlib.authorization.access as access_module
 from oidcauthlib.authorization.access import (
     AccessDecision,
     AccessDenialReason,
@@ -155,6 +156,46 @@ def test_a_non_iterable_admin_scope_list_is_logged_by_type_name_only(caplog: pyt
         _decide(["admin/*.*"], admin_scopes=5)
 
     assert [record.getMessage() for record in caplog.records] == ["Failed closed: the admin scopes raised TypeError"]
+
+
+@pytest.mark.parametrize(
+    ("admin_scopes", "expected_fragment"),
+    [
+        ("admin/*.*", "single string"),
+        ([""], "blank"),
+        ([" admin/*.* "], "surrounding whitespace"),
+        (["access/*.*"], "starts with 'access/'"),
+        (["openid", "profile"], "generic scope"),
+    ],
+    ids=["bare-string", "blank", "padded", "access-entry", "generic-only"],
+)
+def test_an_unusable_admin_scope_set_is_logged_once_per_process_without_scope_values(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, admin_scopes: object, expected_fragment: str
+) -> None:
+    monkeypatch.setattr(access_module, "_logged_admin_scope_problems", set())
+
+    with caplog.at_level(logging.DEBUG):
+        first = _decide(["admin/*.*"], admin_scopes=admin_scopes)
+        second = _decide(["admin/*.*"], admin_scopes=admin_scopes)
+        _select(["admin/*.*"], admin_scopes=admin_scopes)
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert first == second == AccessDecision(allowed=False, reason=M)
+    assert len(messages) == 1
+    assert expected_fragment in messages[0]
+    assert "admin/*.*" not in messages[0]
+
+
+@pytest.mark.parametrize("admin_scopes", [(), ["admin/*.*"]], ids=["empty", "valid"])
+def test_a_usable_or_empty_admin_scope_set_logs_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, admin_scopes: object
+) -> None:
+    monkeypatch.setattr(access_module, "_logged_admin_scope_problems", set())
+
+    with caplog.at_level(logging.DEBUG):
+        _decide(["admin/*.*"], admin_scopes=admin_scopes)
+
+    assert caplog.records == []
 
 
 def test_a_machine_token_with_wildcards_is_not_an_administrator_and_is_denied_for_every_tenant() -> None:

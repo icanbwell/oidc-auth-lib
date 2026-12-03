@@ -231,6 +231,20 @@ def validate_admin_scopes(*, admin_scopes: Iterable[str]) -> None:
         raise AdminScopesConfigurationError(problem)
 
 
+_logged_admin_scope_problems: set[str] = set()
+
+
+def _log_unusable_admin_scopes_once(*, problem: str) -> None:
+    """Warn once per process per problem that the admin scopes are unusable and nobody is an administrator.
+
+    ``problem`` comes from a fixed set of messages that never contain a scope value, so it is safe to log and the
+    set stays small. Without this a consumer that skips ``validate_admin_scopes`` gets no administrators silently.
+    """
+    if problem not in _logged_admin_scope_problems:
+        _logged_admin_scope_problems.add(problem)
+        logger.warning("Failed closed: admin scopes are unusable, so no caller is an administrator: %s", problem)
+
+
 def _is_administrator(*, held: tuple[str, ...], admin_scopes: Iterable[object]) -> bool:
     """True when ``admin_scopes`` is a usable, non-empty list and every entry is held exactly (``has_admin_scopes``).
 
@@ -239,8 +253,11 @@ def _is_administrator(*, held: tuple[str, ...], admin_scopes: Iterable[object]) 
     as one-character scopes) or anything that is not an iterable of scopes.
     """
     try:
-        required = tuple(admin_scopes) if not isinstance(admin_scopes, str | bytes) else ()
-        if not required or _admin_scopes_problem(admin_scopes=required) is not None:
+        required = admin_scopes if isinstance(admin_scopes, str | bytes) else tuple(admin_scopes)
+        if problem := _admin_scopes_problem(admin_scopes=required):
+            _log_unusable_admin_scopes_once(problem=problem)
+            return False
+        if not required:
             return False
         names = tuple(entry for entry in required if isinstance(entry, str))
         return has_admin_scopes(scopes=held, required_scopes=names)
