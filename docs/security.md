@@ -9,7 +9,7 @@ which supersedes [ADR 0001](../adrs/0001-authorization-tiers-from-scopes.md) (hi
 ## 1. High level sequence
 
 1. A service verifies the access token (signature, issuer, audience). This library does not do that for you here;
-   `oidcauthlib.authorization` is pure and trusts the scopes it is given.
+   `oidcauthlib.authorization` is pure and trusts the scopes it is given. Import from its submodules (`access`, `claims`, `client_slugs`, `client_keys`, `scopes`, `actions`); the package `__init__` is empty.
 2. `OidcUserInfoManager.get_scopes_from_user_info_async` merges the token's scopes with the scopes on the provider's userinfo
    response (section 2); `scopes_from_claims` is the parser `OidcUserInfoManager` itself uses for `scope`, `scp` and configured scope claims, for services that read claims themselves.
    Resource scopes in SMART v2 letter form (`user/chat.rs`, `user/*.cruds`) never cover `user/chat.read` (fail closed).
@@ -42,14 +42,15 @@ Rules run in this order; the first match wins (see ADR 0002).
 
 1. **`patient/` deny.** Any scope, or any whitespace- or comma-separated piece of one, that starts with `patient/`
    (trimmed, case-insensitive) denies with `PATIENT_SCOPE`. This wins over every other scope, wildcards included.
-2. **Administrator.** If `admin_scopes` is usable and every entry is held exactly, allow (see below); no further rule applies.
-3. **Resource and action.** Some held scope must cover `user/<resource>.<action>` (section 3.1; `system/` is
+2. **Closed action.** `action` must be exactly `read` or `write` (an `AccessAction` or that exact string); anything else denies `MISSING_SCOPE`, even for an administrator or a wildcard holder.
+3. **Administrator.** If `admin_scopes` is usable and every entry is held exactly, allow (see below); no further rule applies.
+4. **Resource.** Some held scope must cover `user/<resource>.<action>` (section 3.1; `system/` is
    interchangeable). Otherwise `MISSING_SCOPE`. The resource and action must each be one concrete name: a wildcard, blank,
    padded or non-printing name is `MISSING_SCOPE`.
-4. **Known tenant.** `tenant` is the exact client key (case-sensitive, never trimmed) and must be in
+5. **Known tenant.** `tenant` is the exact client key (case-sensitive, never trimmed) and must be in
    `clients.all_keys`, even under a wildcard grant; otherwise `UNKNOWN_TENANT`.
-5. **Selected tenant.** An `access/` scope must select the tenant for the action (section 3.2); otherwise `TENANT_NOT_SELECTED`.
-6. **Allowed.**
+6. **Selected tenant.** An `access/` scope must select the tenant for the action (section 3.2); otherwise `TENANT_NOT_SELECTED`.
+7. **Allowed.**
 
 `AccessDecision.reason` is `None` if and only if `allowed` (enforced on construction). `TenantSelection.keys` is kept out of `repr`.
 `allowed_tenants` applies the same rules and agrees with `check_access` for every tenant in `clients.all_keys`.
@@ -91,8 +92,8 @@ contexts are equal, and the held resource and action each equal the required one
 ### 3.2 Selecting tenants (`tenant_selector_from_access_scope`, `ClientSlugResolver`)
 
 An `access/<slug>.<suffix>` scope selects the client whose name (stripped, ASCII letters lowercased) equals the slug:
-`.*` for any action, `.read` for the action `read` only, `.write` for the action `write` only (new grant semantics,
-unreviewed; an action other than `read` and `write` is selected by `.*` only). SMART v2 letter suffixes, a missing suffix and an
+`.*` for both actions (as in fhir-server), `.read` for the action `read` only, `.write` for the action `write` only (new grant semantics,
+unreviewed). SMART v2 letter suffixes, a missing suffix and an
 empty slug select nothing. The prefix and suffix match case-sensitively; a padded scope, or a slug with whitespace or a
 non-printing character, selects nothing. `slug_from_access_scope` is unchanged and knows only `.*` and `.read`.
 
@@ -113,6 +114,7 @@ over coverage. An empty, blank or non-string requirement or deny prefix returns 
   `system/*.*`) plus `access/*.*` is an administrator (`allow_all_tenants=True`). With the recommended `admin_scopes` setup no regrant is needed. A holder of a broad wildcard plus `access/<slug>.*` reaches that tenant for any action.
 - Machine tokens (service and client-credentials) carry `access/*.*`; they reach every tenant if a service passes `True`. With `False` (and `admin_scopes` configured) they are single-tenant or nothing and are not administrators.
 - An administrator is not checked against `clients.all_keys`: a mistyped tenant key is allowed for an administrator.
+- `access/<slug>.*` selects for both actions: a reader holding it plus a write-covering resource scope gains tenant-scoped write (accepted risk, 2026-12-02; include them in the holder audit).
 - `.write` tenant selection is new grant semantics; it is not a substitute for patient-ownership checks.
 - Cached userinfo scopes outlive an entitlement change by up to the cache TTL.
 - A group claim sent as one string is split on spaces (section 2).

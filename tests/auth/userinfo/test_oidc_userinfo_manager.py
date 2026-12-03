@@ -16,13 +16,10 @@ from oidcauthlib.auth.well_known_configuration.well_known_configuration_cache_re
 from oidcauthlib.auth.well_known_configuration.well_known_configuration_manager import (
     WellKnownConfigurationManager,
 )
-from oidcauthlib.authorization import (
-    AccessDenialReason,
-    ClientSlugResolver,
-    check_access,
-    scopes_from_claims,
-    has_patient_scope,
-)
+from oidcauthlib.authorization.access import AccessDenialReason, check_access
+from oidcauthlib.authorization.claims import scopes_from_claims
+from oidcauthlib.authorization.client_slugs import ClientSlugResolver
+from oidcauthlib.authorization.scopes import has_patient_scope
 
 ISSUER = "https://issuer.example.com"
 USERINFO_URL = f"{ISSUER}/userinfo"

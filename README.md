@@ -59,13 +59,10 @@ is recorded in [ADR 0002](adrs/0002-resource-action-access-check.md) (it superse
 [docs/design/per-tenant-access-check.md](docs/design/per-tenant-access-check.md).
 
 ```python
-from oidcauthlib.authorization import (
-    ClientSlugResolver,
-    allowed_tenants,
-    check_access,
-    parse_client_keys_lenient,
-    scopes_from_claims,
-)
+from oidcauthlib.authorization.access import allowed_tenants, check_access
+from oidcauthlib.authorization.claims import scopes_from_claims
+from oidcauthlib.authorization.client_keys import parse_client_keys_lenient
+from oidcauthlib.authorization.client_slugs import ClientSlugResolver
 
 clients = ClientSlugResolver.from_client_keys(clients=parse_client_keys_lenient(raw="One=key-1,Two=key-2"))
 scopes = scopes_from_claims(claims={"scope": "user/chat.read access/one.*"})  # merge with userinfo scopes
@@ -78,21 +75,27 @@ selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clien
 # selection.all_tenants is False and selection.keys == frozenset({"key-1"})
 ```
 
-- **Order in `check_access`:** (1) any `patient/` scope denies `PATIENT_SCOPE`, even with wildcard scopes; (2) no held
-  scope covers `user/<resource>.<action>` (`system/` is interchangeable with `user/`; `user/*.*`, `user/*.read`,
-  `user/chat.*` cover `user/chat.read`; see `scope_covers`) denies `MISSING_SCOPE`; (3) a tenant that is not a client in the
-  resolver denies `UNKNOWN_TENANT`; (4) a tenant no `access/` scope selects for the action denies `TENANT_NOT_SELECTED`;
-  (5) otherwise allowed. `AccessDecision.reason` is `None` if and only if `allowed` (enforced on construction).
+- **Order in `check_access`:** (1) any `patient/` scope denies `PATIENT_SCOPE`, even with admin or wildcard scopes; (2) an `action`
+  that is not exactly `read` or `write` denies `MISSING_SCOPE`, even for an administrator or a wildcard holder; (3) an administrator
+  (`admin_scopes`, below) is allowed; (4) no held scope covers `user/<resource>.<action>` (`system/` is interchangeable with `user/`;
+  `user/*.*`, `user/*.read`, `user/chat.*` cover `user/chat.read`; see `scope_covers`) denies `MISSING_SCOPE`; (5) a tenant that is
+  not a client in the resolver denies `UNKNOWN_TENANT`; (6) a tenant no `access/` scope selects for the action denies
+  `TENANT_NOT_SELECTED`; (7) otherwise allowed. `AccessDecision.reason` is `None` if and only if `allowed` (enforced on construction).
 - **`tenant` is the exact client key** (the values of the client-key mapping): case-sensitive, never trimmed. Under a wildcard
   grant the tenant must still be one of `clients.all_keys`, otherwise `UNKNOWN_TENANT`.
-- **`resource` and `action` are one concrete name each.** A wildcard, blank, padded or non-printing name denies
-  `MISSING_SCOPE`, so a caller passing `*` is never allowed by a held `user/*.*`.
+- **`resource` is one concrete name.** A wildcard, blank, padded or non-printing name denies `MISSING_SCOPE`, so a caller passing `*`
+  is never allowed by a held `user/*.*`.
+- **`action` is a closed set (owner decision, 2026-12-02): `AccessAction.READ` (`"read"`) and `AccessAction.WRITE` (`"write"`).** A string is
+  accepted only if it equals `read` or `write` exactly (case-sensitive, no trimming, no wildcard). Anything else (`delete`, `*`, `Read`,
+  padded, `None`, a non-string) denies `MISSING_SCOPE` (`allowed_tenants`: an empty selection), never raises, even for an administrator.
+  Additions to the set would be additive later; consumers that switch on `AccessAction` need a default branch. `*` is only the
+  suffix wildcard of an `access/` scope (`ANY_ACTION` in `actions.py`), never a request action.
 - **`allow_all_tenants` is a required keyword with no default** (it was also required before 3.5.0). When `True`,
   `access/*.*` selects every client; when `False` the wildcard tenant scope is ignored. Only the value `True` enables it. Every current
   consumer passes `False`.
-- **Tenant selectors (new grant semantics, unreviewed, see ADR 0002 and design item X1):** `access/<slug>.*` selects its client for any
-  action; `access/<slug>.read` only for the action `read`; `access/<slug>.write` only for the action `write`. An action
-  other than `read` and `write` is selected by `.*` scopes only. The wildcard slug (`access/*.*`, `access/*.read`,
+- **Tenant selectors (new grant semantics, unreviewed, see ADR 0002 and design item X1):** `access/<slug>.*` selects its client for both
+  actions (owner decision, 2026-12-02; this matches fhir-server); `access/<slug>.read` only for `read`; `access/<slug>.write` only for
+  `write`. The wildcard slug (`access/*.*`, `access/*.read`,
   `access/*.write`) follows the same rule for every client, gated by `allow_all_tenants`. Slug rules are unchanged: ASCII-lowercase
   match to the client name, exact case-sensitive prefix and suffix, no padding or non-printing characters, an ambiguous slug
   selects nothing. `slug_from_access_scope` keeps its contract (`.*` and `.read` only); the suffix-aware reader is
@@ -151,6 +154,35 @@ Every consumer (baileyai, baileyai-skills-service, mcp-fhir-agent, code-mapping-
 explicitly at each call site. Kept: `ClientSlugResolver`, `slug_from_access_scope`, `parse_client_keys_lenient`,
 `parse_client_keys_strict`, `ClientKeysFormatError`, `has_admin_scopes`, `has_patient_scope`, `scopes_satisfy`.
 
+### Import paths changed (4.0.0, breaking)
+
+The package `oidcauthlib/authorization/__init__.py` is intentionally empty (project convention), so there is no package-level import any more.
+This is part of the 4.0.0 breaking change: every consumer migration PR must update its imports to the submodule path.
+
+| Name | Old import (3.x) | New import (4.0.0) |
+| --- | --- | --- |
+| `ClientSlugResolver`, `slug_from_access_scope` | `from oidcauthlib.authorization import ...` | `from oidcauthlib.authorization.client_slugs import ...` |
+| `parse_client_keys_lenient`, `parse_client_keys_strict`, `ClientKeysFormatError` | `from oidcauthlib.authorization import ...` | `from oidcauthlib.authorization.client_keys import ...` |
+| `has_patient_scope`, `has_admin_scopes`, `scopes_satisfy` (and `scope_covers`) | `from oidcauthlib.authorization import ...` (`scope_covers`: `.scopes`) | `from oidcauthlib.authorization.scopes import ...` |
+| `check_access`, `allowed_tenants`, `AccessDecision`, `AccessDenialReason`, `TenantSelection` (new) | n/a | `from oidcauthlib.authorization.access import ...` |
+| `AccessAction`, `ANY_ACTION` (new) | n/a | `from oidcauthlib.authorization.actions import ...` |
+| `scopes_from_claims` (new) | n/a | `from oidcauthlib.authorization.claims import scopes_from_claims` |
+| `tenant_selector_from_access_scope` (new) | n/a | `from oidcauthlib.authorization.client_slugs import ...` |
+
+### Owner decisions recorded for this release (2026-12-02)
+
+- Closed action set (`read`, `write`); unknown actions deny; additions are additive later.
+- `access/<slug>.*` selects for any action (matches fhir-server). Accepted risk: see the security risks below.
+- Admin form: the library is neutral. Each service decides what is administrator versus tenant-scoped access from its `user/` and `access/`
+  scopes and records the choice in its migration PR. `admin_scopes=("admin/*.*",)` with `allow_all_tenants=False` is guidance, not a rule.
+  mcp-fhir-agent's consumer-side `access/*.*` bypasses (reads and writes) are that service's decision in its own migration PR (X3 is delegated).
+- No Tech Design Review will be filed (owner's reasoning: the model follows the FHIR server's). Accurately: the library follows the FHIR
+  server's scope model, with these deliberate differences: an exact `admin_scopes` tier, the tenant identified by client key,
+  `allow_all_tenants` required with no default, space-only claim parsing, and the `patient/` deny first. EA's agreement to skipping the TDR
+  is not recorded (org policy requires EA approval for an exception).
+- One 4.0.0 PR (no split). X2 (EA: clean break versus expand-contract) remains open as EA's call, and no EA review of the removal is recorded.
+- No Jira ticket has been filed for this work; commits keep using BAI-2168 (the merged 3.5.0 ticket) until the owner says otherwise.
+
 ### Security risks (review before adopting 4.0.0)
 
 1. **Administrator model.** Administrators are either the configured exact `admin_scopes` set or wildcard holders. With the recommended setup
@@ -166,5 +198,7 @@ explicitly at each call site. Kept: `ClientSlugResolver`, `slug_from_access_scop
 4. **`scopes_satisfy` widens `has_admin_scopes`.** `has_admin_scopes` is kept; a consumer that swaps it for `scopes_satisfy` accepts `user/*.*` (and `system/*.*`) for a concrete
    admin scope and loses the patient deny unless it passes `deny_scope_prefixes=["patient/"]`. Keep `has_admin_scopes`, or compare with `in` for exact matching.
 5. **Claim parser change in `OidcUserInfoManager`.** List items of `scope` and `scp` are no longer split on spaces (see above): narrowing, fail closed.
-6. **`.write` tenant selection** is new grant semantics (not in the FHIR server's library behaviour here) and is unreviewed. It does not replace
+6. **`access/<slug>.*` selects for both actions: accepted risk (owner decision, 2026-12-02).** A live reader holding `access/<slug>.*` plus a write-covering
+   resource scope (`user/*.*`, `user/<resource>.write`) gains tenant-scoped write after migration. The holder audit must include those holders.
+7. **`.write` tenant selection** is new grant semantics (not in the FHIR server's library behaviour here) and is unreviewed. It does not replace
    patient-ownership checks such as `FhirWriteAuthorizationChecker`.

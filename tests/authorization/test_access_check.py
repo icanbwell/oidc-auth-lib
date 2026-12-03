@@ -11,14 +11,14 @@ from typing import Any
 
 import pytest
 
-from oidcauthlib.authorization import (
+from oidcauthlib.authorization.access import (
     AccessDecision,
     AccessDenialReason,
-    ClientSlugResolver,
     TenantSelection,
     allowed_tenants,
     check_access,
 )
+from oidcauthlib.authorization.client_slugs import ClientSlugResolver
 
 CLIENTS = {"Alpha": "key-alpha", "Beta": "key-beta", "Gamma": "key-gamma", "Delta": "key-delta"}
 KEY_OF = {"alpha": "key-alpha", "beta": "key-beta", "gamma": "key-gamma"}
@@ -85,7 +85,7 @@ def _selected(*, held: frozenset[str], action: str, allow_all_tenants: bool) -> 
 def _oracle(*, held: frozenset[str], tenant: str, resource: str, action: str, allow_all: bool) -> AccessDecision:
     if any(scope.startswith("patient/") for scope in held):
         return AccessDecision(allowed=False, reason=AccessDenialReason.PATIENT_SCOPE)
-    if not _covers(held=held, resource=resource, action=action):
+    if action not in ("read", "write") or not _covers(held=held, resource=resource, action=action):
         return AccessDecision(allowed=False, reason=AccessDenialReason.MISSING_SCOPE)
     if tenant not in ALL_KEYS:
         return AccessDecision(allowed=False, reason=AccessDenialReason.UNKNOWN_TENANT)
@@ -182,13 +182,10 @@ def test_no_tenant_scope_means_no_allow_even_with_wildcard_resource_scopes(allow
     [
         ("access/alpha.*", "read", True),
         ("access/alpha.*", "write", True),
-        ("access/alpha.*", "delete", True),
         ("access/alpha.read", "read", True),
         ("access/alpha.read", "write", False),
-        ("access/alpha.read", "delete", False),
         ("access/alpha.write", "write", True),
         ("access/alpha.write", "read", False),
-        ("access/alpha.write", "delete", False),
         ("access/ALPHA.write", "write", True),
     ],
 )
@@ -695,7 +692,7 @@ def test_an_administrator_is_whoever_holds_the_wildcard_scopes() -> None:
             allow_all_tenants=True,
         )
         for key in sorted(ALL_KEYS)
-        for resource, action in itertools.product(RESOURCES, ACTIONS)
+        for resource, action in itertools.product(RESOURCES, ACTIONS[:2])
     ]
 
     assert all(decision.allowed for decision in decisions)
@@ -871,8 +868,11 @@ LITERAL_TABLE: list[tuple[list[str], str, str, str, bool, AccessDenialReason | N
     (["user/*.*", "access/alpha.read"], "key-alpha", "chat", "write", False, N),
     (["user/*.*", "access/alpha.write"], "key-alpha", "chat", "write", False, None),
     (["user/*.*", "access/alpha.write"], "key-alpha", "chat", "read", False, N),
-    (["user/*.*", "access/alpha.write"], "key-alpha", "chat", "delete", False, N),
-    (["user/*.*", "access/alpha.*"], "key-alpha", "chat", "delete", False, None),
+    (["user/*.*", "access/alpha.write"], "key-alpha", "chat", "delete", False, M),
+    (["user/*.*", "access/alpha.*"], "key-alpha", "chat", "delete", False, M),
+    (["user/*.*", "access/*.*"], "key-alpha", "chat", "delete", True, M),
+    (["user/*.*", "access/*.*"], "key-alpha", "chat", "Read", True, M),
+    (["user/*.*", "access/*.*"], "key-alpha", "chat", "", True, M),
     (["user/*.*", "access/*.*"], "key-delta", "chat", "read", True, None),
     (["user/*.*", "access/*.*"], "key-delta", "chat", "read", False, N),
     (["user/*.*", "access/*.write"], "key-delta", "chat", "write", True, None),

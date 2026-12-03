@@ -2,18 +2,20 @@
 
 import pytest
 
-from oidcauthlib.authorization import (
+from oidcauthlib.authorization.access import (
     AccessDecision,
     AccessDenialReason,
-    ClientKeysFormatError,
-    ClientSlugResolver,
     TenantSelection,
     allowed_tenants,
     check_access,
+)
+from oidcauthlib.authorization.claims import scopes_from_claims
+from oidcauthlib.authorization.client_keys import (
+    ClientKeysFormatError,
     parse_client_keys_lenient,
     parse_client_keys_strict,
-    scopes_from_claims,
 )
+from oidcauthlib.authorization.client_slugs import ClientSlugResolver
 
 RAW_CLIENTS = "One=key-1,Two=key-2"
 

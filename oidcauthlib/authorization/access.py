@@ -1,6 +1,16 @@
 """Per-tenant access decisions from OAuth scopes: one tenant, one resource, one action.
 
-Pure: scopes in, a decision out. No web framework, environment or network.
+``check_access`` answers "may this caller do this action on this resource for this tenant?" and
+``allowed_tenants`` answers "which tenants?" for building query filters. ``scopes_from_claims`` (in ``claims``) is
+the one parser from token claims to scopes. The model is the fhir-server one: ``user/<resource>.<action>`` scopes
+say what, ``access/<slug>.<suffix>`` scopes say which tenants (see ADR 0002 for the deliberate differences). The
+package ``__init__`` is intentionally empty (project convention): import every name from its submodule, for example
+``from oidcauthlib.authorization.access import check_access``.
+
+Every decision is a pure function of the values passed in. The package reads no environment variable, performs no
+file or network I/O and imports nothing else from ``oidcauthlib``, so callers keep control of token verification,
+user lookup and configuration. Its only side effect is a standard-library ``logging`` warning that carries a count,
+a slug or an exception type name, never a client key.
 
 A caller holds two kinds of scope:
 
@@ -10,23 +20,25 @@ A caller holds two kinds of scope:
 
 Order of the rules in ``check_access``:
 
-1. any ``patient/`` scope denies, even with admin or wildcard scopes;
-1a. every ``admin_scopes`` entry held exactly (and the list usable and non-empty): allowed for any resource, action
-    and non-blank tenant, not checked against the resolver;
-2. no held scope covers ``user/<resource>.<action>``: ``MISSING_SCOPE``;
-3. the tenant is not a client in the resolver: ``UNKNOWN_TENANT``;
-4. no tenant scope selects the tenant for this action: ``TENANT_NOT_SELECTED``;
-5. otherwise allowed.
+1. any ``patient/`` scope denies ``PATIENT_SCOPE``, even with admin or wildcard scopes;
+2. an ``action`` that is not exactly ``read`` or ``write`` denies ``MISSING_SCOPE``, even for an administrator or a
+   wildcard holder: the action set is closed (owner decision 2026-12-02; additions would be additive);
+3. every ``admin_scopes`` entry held exactly (and the list usable and non-empty): allowed for any resource and
+   non-blank tenant, not checked against the resolver;
+4. no held scope covers ``user/<resource>.<action>``: ``MISSING_SCOPE``;
+5. the tenant is not a client in the resolver: ``UNKNOWN_TENANT``;
+6. no tenant scope selects the tenant for this action: ``TENANT_NOT_SELECTED``;
+7. otherwise allowed.
 
-Tenant selection (``tenant_selector_from_access_scope``; ``.write`` is unreviewed new grant semantics, see ADR 0002): ``access/<slug>.*``
-selects its client for any action, ``access/<slug>.read`` only for the action ``read`` and
+Tenant selection (``tenant_selector_from_access_scope``; ``.write`` is unreviewed new grant semantics, see ADR 0002):
+``access/<slug>.*`` selects its client for both actions (as in fhir-server), ``access/<slug>.read`` only for the action ``read`` and
 ``access/<slug>.write`` only for the action ``write``. ``access/*.*``, ``access/*.read`` and
 ``access/*.write`` select every client in the resolver on the same terms, unless the caller passes
-``allow_all_tenants=False``. An action other than ``read`` and ``write`` is selected by ``.*`` scopes only.
+``allow_all_tenants=False``.
 
 Administrator: either the configured ``admin_scopes`` set (an exact all-of match, no wildcard, no ``system/``
 alias; the form fhir-server and fhir-server-ui understand, with ``admin/`` scopes), checked right after the
-``patient/`` deny and allowed for any resource, action and tenant; or wildcard scopes (``user/*.*`` plus
+``patient/`` deny and allowed for any resource and tenant (the action must still be ``read`` or ``write``); or wildcard scopes (``user/*.*`` plus
 ``access/*.*``) with ``allow_all_tenants=True``. A service whose machine tokens carry ``access/*.*`` should
 configure ``admin_scopes`` and pass ``allow_all_tenants=False``: machine tokens stay single-tenant and admins keep
 working with no change in the identity provider.
@@ -46,7 +58,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from oidcauthlib.authorization.actions import ANY_ACTION
+from oidcauthlib.authorization.actions import ANY_ACTION, AccessAction
 from oidcauthlib.authorization.client_slugs import (
     WILDCARD_SLUG,
     ClientSlugResolver,
@@ -178,8 +190,8 @@ def _is_administrator(*, held: tuple[str, ...], admin_scopes: Iterable[object]) 
         return False
 
 
-def _is_clean_name(*, value: object, allow_dot: bool) -> bool:
-    """True for a non-blank, printable, unpadded string without whitespace, ``*`` or ``/`` (and ``.`` unless allowed)."""
+def _is_clean_name(*, value: object) -> bool:
+    """True for a non-blank, printable, unpadded string without whitespace, ``*`` or ``/``."""
     return (
         isinstance(value, str)
         and bool(value)
@@ -188,22 +200,37 @@ def _is_clean_name(*, value: object, allow_dot: bool) -> bool:
         and not any(char.isspace() for char in value)
         and WILDCARD not in value
         and "/" not in value
-        and (allow_dot or "." not in value)
     )
 
 
-def _required_scope(*, resource: object, action: object) -> str | None:
-    """``user/<resource>.<action>``, or ``None`` when the resource or action is not one concrete permission name.
+def _closed_action(*, action: object) -> AccessAction | None:
+    """The ``AccessAction`` for ``action``, or ``None``.
+
+    A string is accepted only when it equals ``read`` or ``write`` exactly: case-sensitive, no trimming, no
+    wildcard. Anything else, including a non-string, is ``None``.
+    """
+    if isinstance(action, AccessAction):
+        return action
+    if isinstance(action, str):
+        try:
+            return AccessAction(action)
+        except ValueError:
+            return None
+    return None
+
+
+def _required_scope(*, resource: object, action: AccessAction) -> str | None:
+    """``user/<resource>.<action>``, or ``None`` when the resource is not one concrete resource name.
 
     A wildcard, blank, padded or non-printing name gives ``None``: ``scope_covers`` accepts an equal string, so
     without this a caller passing ``*`` would be allowed by a held ``user/*.*``.
     """
-    if not _is_clean_name(value=resource, allow_dot=True) or not _is_clean_name(value=action, allow_dot=False):
+    if not _is_clean_name(value=resource):
         return None
-    return f"{USER_CONTEXT}/{resource}.{action}"
+    return f"{USER_CONTEXT}/{resource}.{action.value}"
 
 
-def _resource_denial(*, held: tuple[str, ...], resource: object, action: object) -> AccessDenialReason | None:
+def _resource_denial(*, held: tuple[str, ...], resource: object, action: AccessAction) -> AccessDenialReason | None:
     """``MISSING_SCOPE`` unless some held scope covers the resource and action (the patient deny is applied before)."""
     required = _required_scope(resource=resource, action=action)
     if required is None or not any(scope_covers(held=scope, required=required) for scope in held):
@@ -212,7 +239,7 @@ def _resource_denial(*, held: tuple[str, ...], resource: object, action: object)
 
 
 def _selection(
-    *, held: tuple[str, ...], action: str, clients: ClientSlugResolver, allow_all_tenants: object
+    *, held: tuple[str, ...], action: AccessAction, clients: ClientSlugResolver, allow_all_tenants: object
 ) -> TenantSelection:
     """The tenants the held tenant scopes select for ``action``."""
     slugs = {
@@ -237,7 +264,7 @@ def check_access(
     scopes: Iterable[str],
     tenant: str,
     resource: str,
-    action: str,
+    action: AccessAction | str,
     clients: ClientSlugResolver,
     allow_all_tenants: bool,
     admin_scopes: Sequence[str] = (),
@@ -249,7 +276,8 @@ def check_access(
         tenant: the exact client key of the tenant being accessed (case-sensitive, never trimmed), as in
             ``clients.all_keys``. Under a wildcard grant the tenant must still be in ``clients.all_keys``.
         resource: one concrete resource name, for example ``chat``; a wildcard is never allowed.
-        action: one concrete action, for example ``read`` or ``write``; a wildcard is never allowed.
+        action: an ``AccessAction`` or the string ``read`` or ``write``, exactly (case-sensitive, no trimming). Any
+            other value, including ``*`` and ``delete``, denies ``MISSING_SCOPE``, even for an administrator.
         clients: resolves ``access/<slug>`` scopes to client keys.
         allow_all_tenants: required, no default. Whether ``access/*.*`` (and its ``.read`` and ``.write`` forms)
             selects every client. Only the value ``True`` enables it; pass ``False`` to ignore the wildcard.
@@ -269,16 +297,18 @@ def check_access(
     held = _held_scopes(scopes=scopes)
     if has_patient_scope(scopes=held):
         return AccessDecision.deny(reason=AccessDenialReason.PATIENT_SCOPE)
+    if (closed_action := _closed_action(action=action)) is None:
+        return AccessDecision.deny(reason=AccessDenialReason.MISSING_SCOPE)
     if _is_administrator(held=held, admin_scopes=admin_scopes):
         if isinstance(tenant, str) and tenant.strip():
             return AccessDecision.allow()
         return AccessDecision.deny(reason=AccessDenialReason.UNKNOWN_TENANT)
-    if (reason := _resource_denial(held=held, resource=resource, action=action)) is not None:
+    if (reason := _resource_denial(held=held, resource=resource, action=closed_action)) is not None:
         return AccessDecision.deny(reason=reason)
     try:
         if not isinstance(tenant, str) or tenant not in clients.all_keys:
             return AccessDecision.deny(reason=AccessDenialReason.UNKNOWN_TENANT)
-        selection = _selection(held=held, action=action, clients=clients, allow_all_tenants=allow_all_tenants)
+        selection = _selection(held=held, action=closed_action, clients=clients, allow_all_tenants=allow_all_tenants)
     except Exception as error:  # noqa: BLE001 - never raise on caller input; an unusable resolver knows no tenant
         _log_failed_closed(what="client resolver", error=error)
         return AccessDecision.deny(reason=AccessDenialReason.UNKNOWN_TENANT)
@@ -291,7 +321,7 @@ def allowed_tenants(
     *,
     scopes: Iterable[str],
     resource: str,
-    action: str,
+    action: AccessAction | str,
     clients: ClientSlugResolver,
     allow_all_tenants: bool,
     admin_scopes: Sequence[str] = (),
@@ -313,15 +343,15 @@ def allowed_tenants(
     unusable resolver gives an empty selection. ``allow_all_tenants`` is required, with no default.
     """
     held = _held_scopes(scopes=scopes)
-    if has_patient_scope(scopes=held):
+    if has_patient_scope(scopes=held) or (closed_action := _closed_action(action=action)) is None:
         return _NO_TENANTS
     is_administrator = _is_administrator(held=held, admin_scopes=admin_scopes)
-    if not is_administrator and _resource_denial(held=held, resource=resource, action=action) is not None:
+    if not is_administrator and _resource_denial(held=held, resource=resource, action=closed_action) is not None:
         return _NO_TENANTS
     try:
         if is_administrator:
             return TenantSelection(all_tenants=True, keys=clients.all_keys, unrestricted=True)
-        return _selection(held=held, action=action, clients=clients, allow_all_tenants=allow_all_tenants)
+        return _selection(held=held, action=closed_action, clients=clients, allow_all_tenants=allow_all_tenants)
     except Exception as error:  # noqa: BLE001 - never raise on caller input; an unusable resolver selects nothing
         _log_failed_closed(what="client resolver", error=error)
         return _NO_TENANTS

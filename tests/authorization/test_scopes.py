@@ -322,13 +322,6 @@ def test_scopes_satisfy_does_not_mutate_inputs_and_accepts_one_shot_iterables() 
     assert scopes_satisfy(held_scopes=iter(held), required_scopes=iter(required), deny_scope_prefixes=iter(deny))
 
 
-def test_scopes_satisfy_is_exported() -> None:
-    from oidcauthlib import authorization
-
-    assert authorization.scopes_satisfy is scopes_satisfy
-    assert "scopes_satisfy" in authorization.__all__
-
-
 @pytest.mark.parametrize(
     ("held", "required", "deny", "expected"),
     [

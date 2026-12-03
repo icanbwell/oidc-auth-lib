@@ -19,7 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-from oidcauthlib.authorization.actions import ANY_ACTION, READ_ACTION, WRITE_ACTION
+from oidcauthlib.authorization.actions import ANY_ACTION, AccessAction
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +82,7 @@ def _normalized_clean_slug(*, raw: str) -> str | None:
 
 
 # Suffix to the action it selects; ``*`` selects every action. Checked longest first.
-TENANT_SELECTOR_SUFFIXES = ((".write", WRITE_ACTION), (".read", READ_ACTION), (".*", ANY_ACTION))
+TENANT_SELECTOR_SUFFIXES = ((".write", AccessAction.WRITE), (".read", AccessAction.READ), (".*", ANY_ACTION))
 
 
 def tenant_selector_from_access_scope(*, scope: str) -> tuple[str, str] | None:

@@ -9,14 +9,15 @@ from typing import Any
 
 import pytest
 
-from oidcauthlib.authorization import (
+from oidcauthlib.authorization.access import (
     AccessDecision,
     AccessDenialReason,
-    ClientSlugResolver,
     TenantSelection,
     allowed_tenants,
     check_access,
 )
+from oidcauthlib.authorization.actions import AccessAction
+from oidcauthlib.authorization.client_slugs import ClientSlugResolver
 
 CLIENTS = {"Alpha": "key-alpha", "Beta": "key-beta", "Gamma": "key-gamma"}
 ALL_KEYS = frozenset(CLIENTS.values())
@@ -76,7 +77,7 @@ P, M, U, N = (
         # administrator: exact all-of match, any resource, action and tenant
         (["admin/*.*"], ADMIN, False, "key-alpha", "chat", "read", None),
         (["admin/*.*"], ADMIN, False, "key-beta", "other", "write", None),
-        (["admin/*.*"], ADMIN, False, "key-alpha", "*", "delete", None),
+        (["admin/*.*"], ADMIN, False, "key-alpha", "*", "read", None),
         # a tenant outside the resolver is allowed for an administrator, by design (3.5.0 admin was unrestricted)
         (["admin/*.*"], ADMIN, False, "key-ghost", "chat", "read", None),
         (["admin/*.*"], ADMIN, False, "KEY-ALPHA", "chat", "read", None),
@@ -171,7 +172,7 @@ def test_the_administrator_selection_is_unrestricted_and_carries_every_client_ke
     assert selection.keys == ALL_KEYS
 
 
-@pytest.mark.parametrize("action", ["read", "write", "delete"])
+@pytest.mark.parametrize("action", ["read", "write"])
 def test_the_wildcard_selection_is_all_tenants_with_every_key_but_not_unrestricted(action: str) -> None:
     selection = _select(["user/*.*", "access/*.*"], allow_all=True, action=action)
 
@@ -275,3 +276,73 @@ def test_every_scope_combination_matches_the_independent_oracle_with_an_admin_di
                     held=held, admin_scopes=admin_scopes, tenant=tenant, action=action, allow_all=allow_all
                 )
                 assert decision == expected, (sorted(held), admin_scopes, tenant, action)
+
+
+BAD_ACTIONS: list[object] = [
+    "delete",
+    "*",
+    "Read",
+    "READ",
+    "",
+    " read",
+    "read ",
+    "re*",
+    "read\x00",
+    "a.b",
+    None,
+    5,
+    b"read",
+    ["read"],
+]
+
+
+@pytest.mark.parametrize("action", BAD_ACTIONS, ids=repr)
+@pytest.mark.parametrize(
+    ("scopes", "admin_scopes", "allow_all"),
+    [
+        (["admin/*.*"], ADMIN, False),
+        (["admin/*.*", "user/*.*", "access/*.*"], ADMIN, True),
+        (["user/*.*", "access/*.*"], (), True),
+        (["system/*.*", "access/alpha.*"], (), False),
+    ],
+    ids=["administrator", "administrator-and-wildcards", "wildcard-holder", "named-tenant"],
+)
+def test_an_action_outside_the_closed_set_denies_for_administrators_and_wildcard_holders(
+    action: object, scopes: list[str], admin_scopes: tuple[str, ...], allow_all: bool
+) -> None:
+    for tenant in TENANTS:
+        decision = check_access(
+            scopes=scopes,
+            tenant=tenant,
+            resource="chat",
+            action=action,  # type: ignore[arg-type]  # deliberately off-type input
+            clients=_resolver(),
+            allow_all_tenants=allow_all,
+            admin_scopes=admin_scopes,
+        )
+        assert decision == AccessDecision(allowed=False, reason=M), tenant
+    selection = allowed_tenants(
+        scopes=scopes,
+        resource="chat",
+        action=action,  # type: ignore[arg-type]  # deliberately off-type input
+        clients=_resolver(),
+        allow_all_tenants=allow_all,
+        admin_scopes=admin_scopes,
+    )
+    assert selection == TenantSelection(all_tenants=False, keys=frozenset())
+
+
+@pytest.mark.parametrize("action", [AccessAction.READ, AccessAction.WRITE, "read", "write"], ids=repr)
+def test_the_closed_set_accepts_the_enum_and_the_exact_strings(action: AccessAction | str) -> None:
+    assert _decide(["admin/*.*"], action=action) == ALLOWED
+    assert _decide(["user/*.*", "access/alpha.*"], action=action) == ALLOWED
+
+
+def test_patient_scope_denies_before_the_closed_action_check() -> None:
+    decision = _decide(["admin/*.*", "patient/x.read"], action="delete")
+
+    assert decision == AccessDecision(allowed=False, reason=P)
+
+
+def test_the_closed_action_set_is_exactly_read_and_write() -> None:
+    assert {action.value for action in AccessAction} == {"read", "write"}

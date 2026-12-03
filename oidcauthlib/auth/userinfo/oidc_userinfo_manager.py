@@ -16,7 +16,7 @@ from oidcauthlib.auth.models.token import Token
 from oidcauthlib.auth.well_known_configuration.well_known_configuration_manager import (
     WellKnownConfigurationManager,
 )
-from oidcauthlib.authorization import scopes_from_claims
+from oidcauthlib.authorization.claims import scopes_from_claims
 from oidcauthlib.open_telemetry.span_names import OidcOpenTelemetrySpanNames
 from oidcauthlib.utilities.logger.log_levels import SRC_LOG_LEVELS
 

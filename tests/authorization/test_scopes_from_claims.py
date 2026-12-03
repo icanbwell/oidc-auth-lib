@@ -2,7 +2,7 @@
 
 import pytest
 
-from oidcauthlib.authorization import scopes_from_claims
+from oidcauthlib.authorization.claims import scopes_from_claims
 
 
 @pytest.mark.parametrize("claim", ["scope", "scp"])

@@ -7,44 +7,19 @@ from typing import Any
 
 import pytest
 
-import oidcauthlib.authorization as authorization
-from oidcauthlib.authorization import (
+from oidcauthlib.authorization.access import (
     AccessDecision,
     AccessDenialReason,
-    ClientSlugResolver,
     TenantSelection,
     allowed_tenants,
     check_access,
-    has_admin_scopes,
-    has_patient_scope,
-    parse_client_keys_lenient,
-    parse_client_keys_strict,
-    scopes_from_claims,
-    scopes_satisfy,
-    slug_from_access_scope,
 )
+from oidcauthlib.authorization.actions import AccessAction
+from oidcauthlib.authorization.claims import scopes_from_claims
+from oidcauthlib.authorization.client_keys import parse_client_keys_lenient, parse_client_keys_strict
+from oidcauthlib.authorization.client_slugs import ClientSlugResolver, slug_from_access_scope
+from oidcauthlib.authorization.scopes import has_admin_scopes, has_patient_scope, scopes_satisfy
 from oidcauthlib.authorization.client_slugs import ACCESS_SCOPE_SUFFIXES
-
-EXPECTED_ALL = {
-    "AccessDecision",
-    "AccessDenialReason",
-    "ClientKeysFormatError",
-    "ClientSlugResolver",
-    "TenantSelection",
-    "allowed_tenants",
-    "check_access",
-    "has_admin_scopes",
-    "has_patient_scope",
-    "parse_client_keys_lenient",
-    "parse_client_keys_strict",
-    "scopes_from_claims",
-    "scopes_satisfy",
-    "slug_from_access_scope",
-}
-
-
-def test_the_package_exports_exactly_the_documented_names() -> None:
-    assert set(authorization.__all__) == EXPECTED_ALL
 
 
 @pytest.mark.parametrize(
@@ -164,3 +139,8 @@ def test_check_access_never_raises_on_hostile_input() -> None:
     )
 
     assert decision.allowed is False
+
+
+def test_access_action_is_a_closed_string_enum_of_read_and_write() -> None:
+    assert [(member.name, member.value) for member in AccessAction] == [("READ", "read"), ("WRITE", "write")]
+    assert str(AccessAction.READ) == "read"

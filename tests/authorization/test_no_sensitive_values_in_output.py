@@ -5,14 +5,13 @@ import logging
 
 import pytest
 
-from oidcauthlib.authorization import (
+from oidcauthlib.authorization.access import allowed_tenants, check_access
+from oidcauthlib.authorization.client_keys import (
     ClientKeysFormatError,
-    ClientSlugResolver,
     parse_client_keys_lenient,
     parse_client_keys_strict,
-    allowed_tenants,
-    check_access,
 )
+from oidcauthlib.authorization.client_slugs import ClientSlugResolver
 
 KEYS = ("synthetic-key-alpha", "synthetic-key-beta", "synthetic-key-dup-1", "synthetic-key-dup-2")
 NAMES = ("SyntheticAlpha", "SyntheticBeta", "SyntheticDup", "syntheticdup")
