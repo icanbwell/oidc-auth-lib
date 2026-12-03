@@ -156,7 +156,7 @@ explicitly at each call site. Kept: `ClientSlugResolver`, `slug_from_access_scop
 
 ### Import paths changed (4.0.0, breaking)
 
-The package `oidcauthlib/authorization/__init__.py` is intentionally empty (project convention), so there is no package-level import any more.
+The `__init__.py` files of `oidcauthlib/authorization` and `oidcauthlib/cache_gate` are intentionally empty (project convention), so there is no package-level import for either package any more.
 This is part of the 4.0.0 breaking change: every consumer migration PR must update its imports to the submodule path.
 
 | Name | Old import (3.x) | New import (4.0.0) |
@@ -164,6 +164,8 @@ This is part of the 4.0.0 breaking change: every consumer migration PR must upda
 | `ClientSlugResolver`, `slug_from_access_scope` | `from oidcauthlib.authorization import ...` | `from oidcauthlib.authorization.client_slugs import ...` |
 | `parse_client_keys_lenient`, `parse_client_keys_strict`, `ClientKeysFormatError` | `from oidcauthlib.authorization import ...` | `from oidcauthlib.authorization.client_keys import ...` |
 | `has_patient_scope`, `has_admin_scopes`, `scopes_satisfy` (and `scope_covers`) | `from oidcauthlib.authorization import ...` (`scope_covers`: `.scopes`) | `from oidcauthlib.authorization.scopes import ...` |
+| `VersionGate` (`oidcauthlib.cache_gate`) | `from oidcauthlib.cache_gate import VersionGate` | `from oidcauthlib.cache_gate.version_gate import VersionGate` |
+| `AdvisoryLock` (`oidcauthlib.cache_gate`) | `from oidcauthlib.cache_gate import AdvisoryLock` | `from oidcauthlib.cache_gate.advisory_lock import AdvisoryLock` |
 | `check_access`, `allowed_tenants`, `AccessDecision`, `AccessDenialReason`, `TenantSelection` (new) | n/a | `from oidcauthlib.authorization.access import ...` |
 | `AccessAction`, `ANY_ACTION` (new) | n/a | `from oidcauthlib.authorization.actions import ...` |
 | `scopes_from_claims` (new) | n/a | `from oidcauthlib.authorization.claims import scopes_from_claims` |
