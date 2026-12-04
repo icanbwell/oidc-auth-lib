@@ -38,7 +38,7 @@ The scope strings are the distinct `scope` values in the fixture. To add a case,
 either confirm the library agrees or add the new difference to `KNOWN_DEVIATIONS` with its reason.
 
 Differences found when the fixture was generated (fhir-server `2464fc0`), and the state after the exact-slug and first-dot
-alignment of 4.0.2: the library matched fhir-server's slug case and dot handling only after those two changes (the fixture first showed ASCII
+alignment of 5.0.0: the library matched fhir-server's slug case and dot handling only after those two changes (the fixture first showed ASCII
 case folding, a dotted slug and a comma inside a scope as differences; they are fixed and no longer listed). Two differences remain and are
 listed in `KNOWN_DEVIATIONS`: the library never selects on SMART v2 letter suffixes (fhir-server does when v2 is enabled), and the library refuses a
 slug with a non-printing character (fhir-server keeps it as a literal tag that equals no client). A slug containing `*` other than the exact

@@ -39,7 +39,7 @@ Administrators: there is none in ``check_access``. As in fhir-server, ``admin/``
 (``has_admin_scopes``, an exact all-of match, no wildcard, no ``system/`` alias) and grant no tenant, resource or
 data bypass: an ``admin/`` scope has no effect on ``check_access`` or ``allowed_tenants``. A service validates
 its admin route-gate scope set at startup with ``validate_admin_scopes``. Versions 4.0.0 and 4.0.1 had an
-``admin_scopes`` parameter and an ``allow_all_tenants`` switch; 4.0.2 removed both (ADR 0002, decisions 12 and 13).
+``admin_scopes`` parameter and an ``allow_all_tenants`` switch; 5.0.0 removed both (ADR 0002, decisions 12 and 13).
 
 Both functions fail closed. A bare ``str`` or ``bytes`` passed as ``scopes`` raises ``TypeError`` (the
 ``scopes_satisfy`` convention: it is a caller bug, never one-character scopes); every other bad input denies and

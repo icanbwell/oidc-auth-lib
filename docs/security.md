@@ -4,7 +4,7 @@ How `oidc-auth-lib` turns a caller's OAuth scopes into an authorization decision
 decision. It follows the scope model of the
 [FHIR server security guide](https://github.com/icanbwell/fhir-server/blob/main/readme/security.md) (section 5), so
 one token behaves the same at both gates. The design record is [ADR 0002](../adrs/0002-resource-action-access-check.md),
-which supersedes [ADR 0001](../adrs/0001-authorization-tiers-from-scopes.md) (history of the earlier tier model) and was amended on 2026-12-03 for 4.0.2 (decisions 12 and 13: admin follows fhir-server, the wildcard matches fhir-server). Every combination and its expected result is in [authorization-decision-table.md](authorization-decision-table.md).
+which supersedes [ADR 0001](../adrs/0001-authorization-tiers-from-scopes.md) (history of the earlier tier model) and was amended on 2026-12-03 for 5.0.0 (decisions 12 and 13: admin follows fhir-server, the wildcard matches fhir-server). Every combination and its expected result is in [authorization-decision-table.md](authorization-decision-table.md).
 
 ## 1. High level sequence
 
@@ -55,7 +55,7 @@ Rules run in this order; the first match wins (see ADR 0002 and the full tables 
 `allowed_tenants` applies the same rules and agrees with `check_access` for every tenant.
 
 Admin scopes: as in fhir-server, `admin/` scopes gate admin routes only. `check_access` and `allowed_tenants` have no administrator step
-and ignore them (4.0.0 and 4.0.1 had an `admin_scopes` parameter that bypassed steps 3 to 5; it was removed in 4.0.2). A service gates admin
+and ignore them (4.0.0 and 4.0.1 had an `admin_scopes` parameter that bypassed steps 3 to 5; it was removed in 5.0.0). A service gates admin
 routes with `has_admin_scopes` (exact all-of match) and validates the scope set at startup with `validate_admin_scopes`, which refuses a set
 with an `access/` entry or only generic OIDC scopes because ordinary machine tokens would then pass the gate.
 

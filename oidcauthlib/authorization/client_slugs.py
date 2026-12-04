@@ -6,7 +6,7 @@
 A slug is the text between ``access/`` and the trailing ``.*`` or ``.read`` of the scope. The
 prefix and suffix match exactly and case-sensitively, like the FHIR server's own
 ``access/`` check. The slug selects the client whose name, stripped of surrounding
-whitespace, equals the slug exactly, as in fhir-server (4.0.2): no case folding, so
+whitespace, equals the slug exactly, as in fhir-server (5.0.0): no case folding, so
 ``access/BWELL.read`` does not select a client named ``bwell``. One slug selects one
 key. A slug that matches no name is unmapped; two names that are equal after stripping
 make the slug ambiguous, and an ambiguous slug selects nothing (logged by slug only,
@@ -33,7 +33,7 @@ WILDCARD_SLUG = "*"
 
 
 def normalize_slug(*, slug: str) -> str:
-    """Strip a slug or a client name so they compare equal; the case is never folded (4.0.2).
+    """Strip a slug or a client name so they compare equal; the case is never folded (5.0.0).
 
     fhir-server matches the access code exactly, so ``Alpha`` and ``alpha`` are different slugs.
     """

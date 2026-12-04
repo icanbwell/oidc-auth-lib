@@ -1,7 +1,7 @@
 # Authorization decision table
 
 The reference for what `check_access` and `allowed_tenants` (`oidcauthlib.authorization.access`) decide, for every
-combination of scopes, tenant, resource and action. It describes the 4.0.2 contract (ADR 0002, decisions 12 and 13).
+combination of scopes, tenant, resource and action. It describes the 5.0.0 contract (ADR 0002, decisions 12 and 13).
 All scopes and client keys here are synthetic.
 
 The tables below marked as generated are rendered from the same table the tests use
@@ -242,7 +242,7 @@ The model is fhir-server's (`src/operations/security/scopesManager.js`, `getAcce
 and `parseScopes`, which is `scope.split(' ')`). Five differences were reviewed deliberately by the owner on
 2026-12-03; the complete list of what still differs follows the table. Decisions 12 and 13 of ADR 0002 record the outcome.
 
-| # | topic | fhir-server | oidc-auth-lib 4.0.2 | decision (2026-12-03) |
+| # | topic | fhir-server | oidc-auth-lib 5.0.0 | decision (2026-12-03) |
 | --- | --- | --- | --- | --- |
 | 1 | `admin/` scopes | gate admin routes only; no data or tenant bypass | the same: `has_admin_scopes` is the route gate; `check_access` and `allowed_tenants` have no admin step | follow fhir-server. `admin_scopes` parameter and `TenantSelection.unrestricted` removed |
 | 2 | tenant | the `access/<code>` security tag on the resource | the exact client key; `access/<slug>` selects through `ClientSlugResolver` | accepted as is |
@@ -257,7 +257,7 @@ breaking callers who already pass a known key.
 
 ### Every remaining difference from fhir-server
 
-| # | topic | fhir-server | oidc-auth-lib 4.0.2 |
+| # | topic | fhir-server | oidc-auth-lib 5.0.0 |
 | --- | --- | --- | --- |
 | a | SMART v2 CRUDS letter suffixes on `access/` scopes (`access/alpha.rs`, `.cruds`, `.cud`) | honoured when `enableSmartV2CrudsScopes` is on (a letter suffix selects the code for the actions it satisfies) | select nothing, always (fail closed); only `.*`, `.read` and `.write` select. Checked by the parity fixture |
 | b | an ambiguous slug | not applicable: the `access/<code>` tag is matched as is | two client names equal after stripping make the slug select nothing (logged by slug only); the wildcard still selects both |
