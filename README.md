@@ -44,8 +44,13 @@ scopes = await manager.get_scopes_from_user_info_async(access_token=token)
 
 ## Per-tenant access checks (`oidcauthlib.authorization`)
 
-**Release note: Major release (4.0.0).** The administrator and tenant-reader tier objects (`resolve_admin_access`, `AdminAccess`, `AdminTier`) are removed and replaced by a
-resource-and-action check that keeps a dedicated exact `admin_scopes` set. See the migration table and the risks below before you upgrade.
+**Release note: 4.0.2 intentionally changes the 4.0.0 and 4.0.1 contract.** 4.0.0 (a major release) removed the administrator and tenant-reader tier objects
+(`resolve_admin_access`, `AdminAccess`, `AdminTier`) and added a resource-and-action check. 4.0.2 then aligns that check with fhir-server and
+**breaks the 4.0.0/4.0.1 signatures**: the `admin_scopes` and `allow_all_tenants` parameters are removed, `admin/` scopes no longer grant any tenant or
+data access, and `access/*.*` always selects every client. This was an owner decision (Imran Qureshi, 2026-12-03, after reviewing each deliberate
+difference from fhir-server), released as a patch rather than a new major because no consumer had adopted 4.0.x in production. If you pinned 4.0.0
+or 4.0.1, read "Changes in 4.0.2" below. Every decision for every scope, tenant, resource and action combination is in
+[docs/authorization-decision-table.md](docs/authorization-decision-table.md).
 
 Pure helpers that answer, from a caller's merged scopes (for example the result of `OidcUserInfoManager`): "may this caller
 do this action on this resource for this tenant?" (`check_access`), "which tenants?" (`allowed_tenants`), and "what scopes do
@@ -67,57 +72,48 @@ from oidcauthlib.authorization.client_slugs import ClientSlugResolver
 clients = ClientSlugResolver.from_client_keys(clients=parse_client_keys_lenient(raw="One=key-1,Two=key-2"))
 scopes = scopes_from_claims(claims={"scope": "user/chat.read access/one.*"})  # merge with userinfo scopes
 
-decision = check_access(
-    scopes=scopes, tenant="key-1", resource="chat", action="read", clients=clients, allow_all_tenants=False
-)
+decision = check_access(scopes=scopes, tenant="key-1", resource="chat", action="read", clients=clients)
 # decision.allowed is True and decision.reason is None
-selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clients=clients, allow_all_tenants=False)
+selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clients=clients)
 # selection.all_tenants is False and selection.keys == frozenset({"key-1"})
 ```
 
-- **Order in `check_access`:** (1) any `patient/` scope denies `PATIENT_SCOPE`, even with admin or wildcard scopes; (2) an `action`
-  that is not exactly `read` or `write` denies `MISSING_SCOPE`, even for an administrator or a wildcard holder; (3) an administrator
-  (`admin_scopes`, below) is allowed; (4) no held scope covers `user/<resource>.<action>` (`system/` is interchangeable with `user/`;
-  `user/*.*`, `user/*.read`, `user/chat.*` cover `user/chat.read`; see `scope_covers`) denies `MISSING_SCOPE`; (5) a tenant that is
-  not a client in the resolver denies `UNKNOWN_TENANT`; (6) a tenant no `access/` scope selects for the action denies
-  `TENANT_NOT_SELECTED`; (7) otherwise allowed. `AccessDecision.reason` is `None` if and only if `allowed` (enforced on construction).
+- **Order in `check_access`:** (1) any `patient/` scope denies `PATIENT_SCOPE`, even with wildcard scopes; (2) an `action`
+  that is not exactly `read` or `write` denies `MISSING_SCOPE`, even for a wildcard holder; (3) no held scope covers
+  `user/<resource>.<action>` (`system/` is interchangeable with `user/`;
+  `user/*.*`, `user/*.read`, `user/chat.*` cover `user/chat.read`; see `scope_covers`) denies `MISSING_SCOPE`; (4) a tenant that is
+  not a client in the resolver denies `UNKNOWN_TENANT`; (5) a tenant no `access/` scope selects for the action denies
+  `TENANT_NOT_SELECTED`; (6) otherwise allowed. `AccessDecision.reason` is `None` if and only if `allowed` (enforced on construction).
+  There is no administrator step: see "Admin scopes gate routes only".
 - **`tenant` is the exact client key** (the values of the client-key mapping): case-sensitive, never trimmed. Under a wildcard
   grant the tenant must still be one of `clients.all_keys`, otherwise `UNKNOWN_TENANT`.
 - **`resource` is one concrete name.** A wildcard, blank, padded or non-printing name denies `MISSING_SCOPE`, so a caller passing `*`
   is never allowed by a held `user/*.*`.
 - **`action` is a closed set (owner decision, 2026-12-02): `AccessAction.READ` (`"read"`) and `AccessAction.WRITE` (`"write"`).** A string is
   accepted only if it equals `read` or `write` exactly (case-sensitive, no trimming, no wildcard). Anything else (`delete`, `*`, `Read`,
-  padded, `None`, a non-string) denies `MISSING_SCOPE` (`allowed_tenants`: an empty selection), never raises, even for an administrator.
+  padded, `None`, a non-string) denies `MISSING_SCOPE` (`allowed_tenants`: an empty selection), never raises, even for a wildcard holder.
   Additions to the set would be additive later; consumers that switch on `AccessAction` need a default branch. `*` is only the
   suffix wildcard of an `access/` scope (`ANY_ACTION` in `actions.py`), never a request action.
-- **`allow_all_tenants` is a required keyword with no default** (it was also required before 3.5.0). When `True`,
-  `access/*.*` selects every client; when `False` the wildcard tenant scope is ignored. Only the value `True` enables it. Every current
-  consumer passes `False`.
-- **Tenant selectors (new grant semantics, unreviewed, see ADR 0002 and design item X1):** `access/<slug>.*` selects its client for both
-  actions (owner decision, 2026-12-02; this matches fhir-server); `access/<slug>.read` only for `read`; `access/<slug>.write` only for
-  `write`. The wildcard slug (`access/*.*`, `access/*.read`,
-  `access/*.write`) follows the same rule for every client, gated by `allow_all_tenants`. Slug rules are unchanged: ASCII-lowercase
+- **Tenant selectors follow fhir-server, per action** (`getAccessCodesFromScopes` in fhir-server selects an `access/<code>` scope only when its
+  suffix satisfies the requested action): `access/<slug>.*` selects its client for both actions; `access/<slug>.read` only for `read`;
+  `access/<slug>.write` only for `write`. The wildcard slug (`access/*.*`, `access/*.read`, `access/*.write`) **always** selects every
+  eligible client (`clients.all_keys`) for the suffix's action or actions; there is no switch and no parameter (4.0.0 and 4.0.1 had
+  `allow_all_tenants`). The tenant must still be a known client key under a wildcard grant (`UNKNOWN_TENANT` otherwise, fail closed: a deliberate
+  stricter-than-fhir-server choice, see ADR 0002 decision 13). Slug rules are unchanged: ASCII-lowercase
   match to the client name, exact case-sensitive prefix and suffix, no padding or non-printing characters, an ambiguous slug
   selects nothing. `slug_from_access_scope` keeps its contract (`.*` and `.read` only); the suffix-aware reader is
   `oidcauthlib.authorization.client_slugs.tenant_selector_from_access_scope`.
-- **Administrator: either a dedicated exact scope set or wildcard scopes.** Pass `admin_scopes=("admin/*.*",)` (default: empty, no
-  administrator) to `check_access` and `allowed_tenants`. When the list is non-empty, has no blank, padded or non-string entry, and
-  every entry is held **exactly** (`has_admin_scopes`: no wildcard, no `system/` alias; `admin/*.read` does not satisfy `admin/*.*`), the caller
-  is an administrator: after the `patient/` deny (which still wins), `check_access` allows any resource, action and non-blank tenant, and
-  does **not** check the tenant against `clients.all_keys` (the 3.5.0 administrator was unrestricted, so a mistyped tenant key is allowed
-  for an administrator). An empty list or one with a blank entry admits nobody as administrator and the ordinary rules continue.
-  Alternatively an administrator can hold wildcard scopes (`user/*.*` plus `access/*.*`) in a service that passes `allow_all_tenants=True`.
-  **Recommended per service:** `admin_scopes=("admin/*.*",)` with `allow_all_tenants=False`. Machine tokens that carry `access/*.*` plus
-  `user/*.*` stay single-tenant (denied for every tenant), and existing administrators keep working with no change in the identity provider.
-  The exact set is also the only form fhir-server and fhir-server-ui understand (they gate on `admin/` scopes). A route that names no
-  tenant uses `has_admin_scopes` (kept, unchanged).
-- **`allowed_tenants`** returns a `TenantSelection` with one of four shapes. Administrator: `unrestricted=True`, `all_tenants=True`,
-  `keys=clients.all_keys` (apply no tenant filter at all, including to records with no tenant tag, as the 3.5.0 administrator did).
-  Wildcard grant: `unrestricted=False`, `all_tenants=True`, `keys=clients.all_keys`. Named tenants: `all_tenants=False` and exactly those
-  `keys`. Denied: `all_tenants=False` and no keys. `keys` never stands empty for "all", so a denial cannot be read as all tenants
-  (`unrestricted` implies `all_tenants`, enforced on construction). For every tenant in `clients.all_keys`, `check_access(...).allowed`
-  equals membership in `keys` (an exhaustive agreement test over every scope combination and several resolvers, not a randomized property
-  test); an administrator is also allowed outside `clients.all_keys`, by design. `keys` is kept out of `repr`.
+- **Admin scopes gate routes only (as in fhir-server).** `admin/` scopes give no tenant, resource or data access: `check_access` and
+  `allowed_tenants` ignore them and an administrator has no bypass. A service gates its admin routes with `has_admin_scopes(scopes=..., required_scopes=...)`
+  (an exact all-of match: no wildcard, no `system/` alias, a `patient/` scope denies, an empty set admits nobody) and validates its admin scope
+  set once at startup with `validate_admin_scopes` (raises `AdminScopesConfigurationError` for a set with an `access/` entry or only generic
+  OIDC scopes such as `openid`, because every machine token carries `access/*.*` and every token carries `openid`).
+  An administrator who must also read or write tenant data needs the ordinary `user/` and `access/` scopes like anyone else.
+- **`allowed_tenants`** returns a `TenantSelection` with one of three shapes. Wildcard grant: `all_tenants=True`,
+  `keys=clients.all_keys`. Named tenants: `all_tenants=False` and exactly those `keys`. Denied: `all_tenants=False` and no keys.
+  `keys` never stands empty for "all", so a denial cannot be read as all tenants. `TenantSelection.unrestricted` was removed in 4.0.2 (it
+  marked the administrator, who no longer exists). For every tenant, `check_access(...).allowed` equals membership in `keys` (an exhaustive agreement
+  test over the full combination matrix and several resolvers, not a randomized property test). `keys` is kept out of `repr`.
 - **`scopes_from_claims(claims=...)`** reads the `scope` and `scp` claims, each a string or a list. A string is split on the
   space character only (RFC 6749): `a,b` is one scope, tabs and newlines do not separate. A list item is one scope, taken
   whole and never split. Blank and non-string items are dropped; duplicates are removed. The `patient/` deny still looks inside
@@ -135,24 +131,38 @@ selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clien
   `ClientSlugResolver.from_client_keys(..., is_eligible=...)`. `scopes_satisfy` (every required scope covered, optional deny
   prefixes such as `patient/`) is also exported.
 
+### Changes in 4.0.2 (breaking against 4.0.0 and 4.0.1)
+
+4.0.2 intentionally changes the 4.0.0/4.0.1 contract (owner decision, 2026-12-03; see ADR 0002, decisions 12 and 13). It is released as a patch
+because no consumer had adopted 4.0.x in production; a service that already pinned 4.0.0 or 4.0.1 must change its calls before moving to 4.0.2.
+
+| 4.0.0 / 4.0.1 | 4.0.2 |
+| --- | --- |
+| `check_access(..., allow_all_tenants=..., admin_scopes=...)` | `check_access(scopes, tenant, resource, action, clients)`; passing either removed parameter raises `TypeError` |
+| `allowed_tenants(..., allow_all_tenants=..., admin_scopes=...)` | `allowed_tenants(scopes, resource, action, clients)` |
+| `admin_scopes` made a holder an administrator, allowed for any resource and tenant | removed. `admin/` scopes gate admin routes only: use `has_admin_scopes` on the route and `validate_admin_scopes` at startup |
+| `allow_all_tenants=False` made `access/*.*` select nothing (machine tokens stayed tenant-less) | removed. `access/*.*`, `.read` and `.write` always select every eligible client for the suffix's action(s), as in fhir-server. A service whose machine tokens carry `access/*.*` plus a covering `user/` scope now allows them for every known tenant |
+| `TenantSelection(all_tenants, keys, unrestricted)` | `TenantSelection(all_tenants, keys)`; there is no administrator shape and no "apply no filter" shape |
+| `AccessDenialReason` (four members) | unchanged: `PATIENT_SCOPE`, `UNKNOWN_TENANT`, `TENANT_NOT_SELECTED`, `MISSING_SCOPE` (no admin-specific reason ever existed; none was removed) |
+| `validate_admin_scopes`, `AdminScopesConfigurationError`, `has_admin_scopes` | kept; they now describe a route gate, not an administrator. The refusal of an admin set with an `access/` entry or only generic scopes is kept |
+
 ### Removed in 4.0.0 and migration
 
-| Removed (3.x) | Use instead (4.0.0) |
+| Removed (3.x) | Use instead (4.0.2) |
 | --- | --- |
-| `resolve_admin_access(scopes, admin_scopes, reader_scopes, clients, allow_all_tenants)` | `check_access(scopes, tenant, resource, action, clients, allow_all_tenants, admin_scopes=...)` for a point check; `allowed_tenants(...)` for a tenant filter |
-| `AdminAccess`, `AdminAccess.allowed_client_keys` | `AccessDecision`; `TenantSelection.keys` / `.all_tenants` / `.unrestricted` |
-| `AdminTier.ADMIN` | the `admin_scopes` parameter of `check_access` / `allowed_tenants` (exact set, recommended), or wildcard scopes `user/*.*` plus `access/*.*` with `allow_all_tenants=True` |
+| `resolve_admin_access(scopes, admin_scopes, reader_scopes, clients, allow_all_tenants)` | `check_access(scopes, tenant, resource, action, clients)` for a point check; `allowed_tenants(...)` for a tenant filter |
+| `AdminAccess`, `AdminAccess.allowed_client_keys` | `AccessDecision`; `TenantSelection.keys` / `.all_tenants` |
+| `AdminTier.ADMIN` | nothing in `check_access`: admin routes use `has_admin_scopes` on an `admin/` scope set; tenant data access uses `user/` plus `access/` scopes (a wildcard `access/*.*` selects every client) |
 | `AdminTier.READER` | `user/<resource>.read` plus `access/<slug>.*` |
 | `DenialReason` (`NOT_A_READER`, `NO_ACCESS_SCOPE`, `UNMAPPED_ACCESS_SCOPE`) | `AccessDenialReason` (`MISSING_SCOPE`, `TENANT_NOT_SELECTED`, `UNKNOWN_TENANT`, `PATIENT_SCOPE`) |
-| `has_admin_scopes(scopes, required_scopes)` | **unchanged and kept** (exact all-of match, no wildcard, no `system/` alias); use it for admin routes that name no tenant. Do not replace it with `scopes_satisfy`, which widens (wildcards and the `system/` alias satisfy a concrete scope) and has no `patient/` deny unless `deny_scope_prefixes=["patient/"]` is passed |
+| `has_admin_scopes(scopes, required_scopes)` | **unchanged and kept** (exact all-of match, no wildcard, no `system/` alias); it is the admin route gate. Do not replace it with `scopes_satisfy`, which widens (wildcards and the `system/` alias satisfy a concrete scope) and has no `patient/` deny unless `deny_scope_prefixes=["patient/"]` is passed |
 | `has_reader_scopes` (module `scopes`) | `scopes_satisfy`, or `scope_covers` from `oidcauthlib.authorization.scopes` |
-| `validate_reader_configuration`, `ReaderConfigurationError` | `oidcauthlib.authorization.access.validate_admin_scopes` (raises `AdminScopesConfigurationError`) for the admin scope set, called once at startup; reader scope configuration is gone; validate the client mapping with `parse_client_keys_strict`. `check_access` and `allowed_tenants` apply the same rules on every call and never raise: an admin set that has a blank, padded or non-string entry, any `access/` entry, or only generic OIDC scopes (`openid`, `profile`, ...) admits nobody as administrator (3.x refused these at startup, because every service token carries `access/*.*` and every token carries `openid`) |
+| `validate_reader_configuration`, `ReaderConfigurationError` | `oidcauthlib.authorization.access.validate_admin_scopes` (raises `AdminScopesConfigurationError`) for the admin route-gate scope set, called once at startup; reader scope configuration is gone; validate the client mapping with `parse_client_keys_strict`. An admin set that has a blank, padded or non-string entry, any `access/` entry, or only generic OIDC scopes (`openid`, `profile`, ...) is refused (3.x refused these at startup, because every service token carries `access/*.*` and every token carries `openid`) |
 | consumers' own claim parsers | `scopes_from_claims` |
-| `allow_all_tenants` default (3.5.0: `True`) | required keyword; **every consumer pins `False` today, keep passing `False`** |
+| `allow_all_tenants` (3.x default `True`; 4.0.0/4.0.1 required keyword) | removed in 4.0.2: the wildcard always selects every client |
 
-Every consumer (baileyai, baileyai-skills-service, mcp-fhir-agent, code-mapping-service) pins `allow_all_tenants=False` today. Pass it
-explicitly at each call site. Kept: `ClientSlugResolver`, `slug_from_access_scope`, `parse_client_keys_lenient`,
-`parse_client_keys_strict`, `ClientKeysFormatError`, `has_admin_scopes`, `has_patient_scope`, `scopes_satisfy`.
+Kept: `ClientSlugResolver`, `slug_from_access_scope`, `parse_client_keys_lenient`,
+`parse_client_keys_strict`, `ClientKeysFormatError`, `has_admin_scopes`, `validate_admin_scopes`, `has_patient_scope`, `scopes_satisfy`.
 
 ### Import paths changed (4.0.0, breaking)
 
@@ -171,30 +181,36 @@ This is part of the 4.0.0 breaking change: every consumer migration PR must upda
 | `scopes_from_claims` (new) | n/a | `from oidcauthlib.authorization.claims import scopes_from_claims` |
 | `tenant_selector_from_access_scope` (new) | n/a | `from oidcauthlib.authorization.client_slugs import ...` |
 
-### Owner decisions recorded for this release (2026-12-02)
+### Owner decisions recorded for these releases
+
+2026-12-02 (4.0.0):
 
 - Closed action set (`read`, `write`); unknown actions deny; additions are additive later.
 - `access/<slug>.*` selects for any action (matches fhir-server). Accepted risk: see the security risks below.
-- Admin form: the library is neutral. Each service decides what is administrator versus tenant-scoped access from its `user/` and `access/`
-  scopes and records the choice in its migration PR. `admin_scopes=("admin/*.*",)` with `allow_all_tenants=False` is guidance, not a rule.
-  mcp-fhir-agent's consumer-side `access/*.*` bypasses (reads and writes) are that service's decision in its own migration PR (X3 is delegated).
-- No Tech Design Review will be filed (owner's reasoning: the model follows the FHIR server's). Accurately: the library follows the FHIR
-  server's scope model, with these deliberate differences: an exact `admin_scopes` tier, the tenant identified by client key,
-  `allow_all_tenants` required with no default, space-only claim parsing, and the `patient/` deny first. EA's agreement to skipping the TDR
+- No Tech Design Review will be filed (owner's reasoning: the model follows the FHIR server's). EA's agreement to skipping the TDR
   is not recorded (org policy requires EA approval for an exception).
 - One 4.0.0 PR (no split). X2 (EA: clean break versus expand-contract) remains open as EA's call, and no EA review of the removal is recorded.
 - Jira ticket: BAI-2233 (filed 2026-12-03) tracks this work; earlier commits used BAI-2168 (the merged 3.5.0 ticket) and are not rewritten.
 
-### Security risks (review before adopting 4.0.0)
+2026-12-03 (4.0.2, after reviewing each deliberate difference from fhir-server; ADR 0002 decisions 12 and 13):
 
-1. **Administrator model.** Administrators are either the configured exact `admin_scopes` set or wildcard holders. With the recommended setup
-   (`admin_scopes=("admin/*.*",)`, `allow_all_tenants=False`) no identity-provider regrant is needed: administrators who hold `admin/*.*` keep working. The
-   wildcard-admin-versus-machine-token risk applies only to a service that chooses to rely on wildcards for administrators (anyone holding
-   `user/*.*` plus `access/*.*` is then an administrator with `allow_all_tenants=True`); list the holders before doing that.
-   An administrator is not checked against `clients.all_keys`: a mistyped tenant key is allowed for an administrator.
-2. **Machine tokens.** Service and client-credentials tokens carry `access/*.*`. With `allow_all_tenants=True` they would reach every tenant,
-   which is why the keyword is required; with `False` they select no tenant, even with `user/*.*` and `user/*.write`, and with `admin_scopes` set
-   they are not administrators unless they hold the whole exact set.
+1. **Admin follows fhir-server:** `admin/` scopes gate admin routes only and give no tenant or data bypass. `admin_scopes` removed. (Supersedes the 2026-12-02 decision 6 and the administrator-write exception.)
+2. **Tenant is the client key:** accepted as is.
+3. **Wildcard matches fhir-server:** `access/*.*`, `.read`, `.write` always select every eligible client for the suffix's action(s). `allow_all_tenants` removed. The known-tenant check is kept under a wildcard (fail closed).
+4. **Claims parsing:** accepted as is (space-only split of strings, list items whole, both `scope` and `scp`).
+5. **`patient/` deny first:** accepted as is.
+
+4.0.2 intentionally changes the 4.0.0/4.0.1 contract. The reason: the review found the administrator bypass and the `allow_all_tenants` switch were
+differences from fhir-server that the owner did not want to keep, and no consumer had adopted 4.0.x in production, so correcting the contract
+now costs nothing in the field and is cheaper than a later major release.
+
+### Security risks (review before adopting 4.0.2)
+
+1. **Admin scopes grant no data access.** An administrator who must see tenant data needs the ordinary `user/` and `access/` scopes. A service
+   that relied on 4.0.0/4.0.1 `admin_scopes` to read every tenant must grant its admins those scopes in the identity provider (list the holders first), or the admins lose that access.
+2. **Machine tokens.** Service and client-credentials tokens carry `access/*.*`. In 4.0.2 the wildcard always selects every client, so a machine token
+   holding `access/*.*` plus a covering `user/` scope (`user/*.*`, `user/<resource>.write`) is allowed for every known tenant (as in fhir-server).
+   This reverses the 4.0.0/4.0.1 `allow_all_tenants=False` setup that kept those tokens tenant-less. Review which machine tokens hold which `user/` scopes before adopting.
 3. **Claim-parsing narrowing.** Space-only parsing fails closed: an identity provider that separates scopes with commas or tabs loses those
    scopes. Check each issuer's claim format before adopting.
 4. **`scopes_satisfy` widens `has_admin_scopes`.** `has_admin_scopes` is kept; a consumer that swaps it for `scopes_satisfy` accepts `user/*.*` (and `system/*.*`) for a concrete
@@ -202,6 +218,6 @@ This is part of the 4.0.0 breaking change: every consumer migration PR must upda
 5. **Claim parser change in `OidcUserInfoManager`.** List items of `scope` and `scp` are no longer split on spaces (see above): narrowing, fail closed.
 6. **`access/<slug>.*` selects for both actions: accepted risk (owner decision, 2026-12-02).** A live reader holding `access/<slug>.*` plus a write-covering
    resource scope (`user/*.*`, `user/<resource>.write`) gains tenant-scoped write after migration. The holder audit must include those holders.
-7. **`.write` tenant selection** (accepted by the owner on 2026-12-03, recorded on BAI-2233, with the justification that the FHIR server already implements this behavior: `getAccessCodesFromScopes` selects an `access/<code>` by the requested action) is new grant semantics (not in the FHIR server's library behaviour here) and is unreviewed. It does not replace
+7. **`.write` tenant selection** (accepted by the owner on 2026-12-03, recorded on BAI-2233; the FHIR server already selects an `access/<code>` by the requested action in `getAccessCodesFromScopes`). It does not replace
    patient-ownership checks such as `FhirWriteAuthorizationChecker`.
-8. **Administrators are allowed for any non-blank tenant key (owner decision, 2026-12-02).** An administrator is not checked against the client list, for writes as well as reads, so a mistyped tenant key is allowed. Every consumer with a write route must validate the tenant itself before writing, and `TenantSelection.unrestricted` must not drive a write filter or target.
+8. **Known-tenant check under a wildcard.** The library denies `UNKNOWN_TENANT` for a tenant that is not a client even when the caller holds `access/*.*`. fhir-server does not ask whether a tenant exists under `*`; a consumer that relied on writing to a tenant outside the client list will be denied.
