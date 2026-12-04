@@ -19,35 +19,12 @@ from oidcauthlib.authorization.client_slugs import WILDCARD_SLUG, tenant_selecto
 FIXTURE = json.loads((Path(__file__).parent / "fhir_server_parity.json").read_text())
 ROWS = FIXTURE["rows"]
 
-CASE = "the library folds ASCII case of the slug; fhir-server matches the tag exactly (ADR 0002)"
-DOT = "the library accepts a dot inside a slug; fhir-server's scope parser selects nothing for it"
 V2 = "the library never selects on SMART v2 letter suffixes (fail closed); fhir-server does when v2 is enabled"
 NONPRINT = "the library refuses a slug with a non-printing character; fhir-server keeps it as a literal tag"
-COMMA = "the library reads a comma inside a scope as part of the slug (matches no client); fhir-server selects nothing"
 
-# (v2 enabled, scope string, action) -> reason
+# (v2 enabled, scope string, action) -> reason. Slug case folding, the dot in a slug and a comma inside a scope are
+# no longer deviations: the library matches the slug exactly and splits at the first dot, like fhir-server.
 KNOWN_DEVIATIONS: dict[tuple[bool, str, str], str] = {
-    **{
-        (v2, scope, action): CASE
-        for v2 in (False, True)
-        for scope, action in [
-            ("access/Alpha.read", "read"),
-            ("access/ALPHA.*", "read"),
-            ("access/ALPHA.*", "write"),
-            ("access/ALPHA.read access/alpha.read", "read"),
-        ]
-    },
-    **{
-        (v2, scope, action): DOT
-        for v2 in (False, True)
-        for scope, action in [
-            ("access/a.b.read", "read"),
-            ("access/a.b.*", "read"),
-            ("access/a.b.*", "write"),
-            ("access/a.b.write", "write"),
-            ("access/alpha.b.read", "read"),
-        ]
-    },
     **{
         (True, scope, action): V2
         for scope, action in [
@@ -60,8 +37,7 @@ KNOWN_DEVIATIONS: dict[tuple[bool, str, str], str] = {
             ("access/*.cruds", "write"),
         ]
     },
-    **{(v2, "access/alpha​.read", "read"): NONPRINT for v2 in (False, True)},
-    **{(v2, "access/alpha.read,access/beta.read", "read"): COMMA for v2 in (False, True)},
+    **{(v2, "access/alpha\u200b.read", "read"): NONPRINT for v2 in (False, True)},
 }
 
 

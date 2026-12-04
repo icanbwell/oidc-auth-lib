@@ -54,7 +54,7 @@ def test_every_combination_matches_the_oracle_allow_or_deny_and_reason(patient: 
 def test_the_matrix_covers_every_combination_and_every_reason() -> None:
     rows = list(matrix.all_rows())
 
-    assert len(rows) == 3 * 3 * 9 * 4 * 11 * 2
+    assert len(rows) == 3 * 3 * 9 * 4 * 13 * 2
     assert {matrix.expected(row) for row in rows} == {
         (True, None),
         (False, matrix.PATIENT),

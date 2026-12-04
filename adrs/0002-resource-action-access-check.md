@@ -92,6 +92,27 @@ The five reviewed differences and the outcome:
 | 4 | Claims: space-only split of string claims, list items whole, both `scope` and `scp`; fhir-server uses `scope.split(' ')` on the string | **Accepted as is.** |
 | 5 | `patient/`: any `patient/` scope (also inside malformed strings) denies first | **Accepted as is.** |
 
+**Every remaining difference from fhir-server (after the PR #86 review decisions: exact slug match and first-dot rule).**
+
+| # | topic | fhir-server | oidc-auth-lib 4.0.2 |
+| --- | --- | --- | --- |
+| a | SMART v2 CRUDS letter suffixes on `access/` scopes (`access/alpha.rs`, `.cruds`, `.cud`) | honoured when `enableSmartV2CrudsScopes` is on (a letter suffix selects the code for the actions it satisfies) | select nothing, always (fail closed); only `.*`, `.read` and `.write` select. Checked by the parity fixture |
+| b | an ambiguous slug | not applicable: the `access/<code>` tag is matched as is | two client names equal after stripping make the slug select nothing (logged by slug only); the wildcard still selects both |
+| c | the tenant under a wildcard | `*` selects every code and never asks whether a tenant exists | the tenant must still be a known client key (`unknown_tenant`, fail closed); stricter, see difference 3 above |
+| d | `system/` and `user/` | the resource gate evaluates `user/` and `system/` scopes together | `system/<resource>.<action>` and `user/<resource>.<action>` are interchangeable for resource coverage, in both directions; nothing else is aliased |
+| e | `patient/` | handled by the patient context of the scope model | any `patient/` scope, also inside a malformed or comma-joined string, denies first |
+| f | the tenant | the `access/<code>` security tag on the resource | the exact client key, resolved from the client mapping; the mapping is the library's input |
+| g | a slug with a non-printing or whitespace character | a zero-width character is kept as a literal tag (it equals no client); whitespace inside a scope splits it | selects nothing (refused when the scope is read); checked by the parity fixture |
+| h | the action | `read`, `write`, a single CRUDS letter or a letter combination | the closed set `read` and `write`; anything else denies `MISSING_SCOPE`, a wildcard resource or action never matches |
+| i | the client name in the mapping | not applicable | surrounding whitespace is stripped from client names and keys when the resolver is built |
+
+Matched with fhir-server since the owner's decisions on the PR #86 review (2026-12-03), so they are no longer differences: the slug matches
+the client name exactly with no case folding; a `.` in a slug or in a resource name selects nothing (the scope is split at its first dot, so
+`access/foo.bar.read` and `user/a.b.read` never match `foo.bar` and `a.b`); a comma inside a scope is part of that scope. A client or
+resource whose name contains a dot can therefore not be selected by slug or named by a scope (the wildcard still selects such a client).
+The fixture `tests/authorization/fhir_server_parity.json` and `docs/fhir-server-parity.md` record what fhir-server's parser returns for these
+cases, and the parity test lists the differences it still finds (a and g above) and fails on any other.
+
 - **Decision 12 (admin follows fhir-server).** `admin/` scopes gate admin ROUTES only and give no tenant, resource or data bypass. Removed: the
   `admin_scopes` parameter of `check_access` and `allowed_tenants`, the administrator step, the unknown-tenant allowance for administrators, and
   `TenantSelection.unrestricted` (nothing can be unrestricted any more). Kept: `has_admin_scopes` (the exact all-of route gate),

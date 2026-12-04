@@ -21,13 +21,15 @@ from pathlib import Path
 
 DOC_PATH = Path(__file__).resolve().parents[2] / "docs" / "authorization-decision-table.md"
 
-# Client name -> key. "Dup" and "dup" lowercase alike, so the slug ``dup`` is ambiguous.
+# Client name -> key. "dup" and "dup " are equal after stripping, so the slug ``dup`` is ambiguous. ``foo.bar`` holds a
+# dot, so no slug can name it (fhir-server splits at the first dot); only the wildcard selects it.
 CLIENTS = {
-    "Alpha": "key-alpha",
-    "Beta": "key-beta",
-    "Gamma": "key-gamma",
-    "Dup": "key-dup-1",
-    "dup": "key-dup-2",
+    "alpha": "key-alpha",
+    "beta": "key-beta",
+    "gamma": "key-gamma",
+    "dup": "key-dup-1",
+    "dup ": "key-dup-2",
+    "foo.bar": "key-dot",
 }
 ALL_KEYS = frozenset(CLIENTS.values())
 RESOURCE = "chat"
@@ -76,6 +78,8 @@ SELECTOR_DIM: dict[str, list[str]] = {
     "access/*.*": ["access/*.*"],
     "access/beta.* (a different slug)": ["access/beta.*"],
     "access/dup.* (ambiguous slug)": ["access/dup.*"],
+    "access/Alpha.read (other case, no match)": ["access/Alpha.read"],
+    "access/foo.bar.* (dotted slug, no match)": ["access/foo.bar.*"],
     " access/alpha.* (padded)": [" access/alpha.*"],
     "access/alpha (no suffix, malformed)": ["access/alpha"],
 }
@@ -133,12 +137,12 @@ def _selected_keys(scopes: Sequence[str], action: str) -> set[str]:
         if not scope.startswith("access/"):
             continue
         slug, dot, suffix = scope[len("access/") :].rpartition(".")
-        if not dot or not slug or suffix not in ("*", action) or slug != slug.strip():
+        if not dot or not slug or suffix not in ("*", action) or slug != slug.strip() or "." in slug:
             continue
         if slug == "*":
             keys |= ALL_KEYS
             continue
-        matches = [key for name, key in CLIENTS.items() if name.strip().lower() == slug.lower()]
+        matches = [key for name, key in CLIENTS.items() if name.strip() == slug]
         if len(matches) == 1:
             keys.add(matches[0])
     return keys

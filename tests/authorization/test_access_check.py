@@ -21,7 +21,7 @@ from oidcauthlib.authorization.access import (
 from oidcauthlib.authorization.actions import AccessAction
 from oidcauthlib.authorization.client_slugs import ClientSlugResolver
 
-CLIENTS = {"Alpha": "key-alpha", "Beta": "key-beta", "Gamma": "key-gamma", "Delta": "key-delta"}
+CLIENTS = {"alpha": "key-alpha", "beta": "key-beta", "gamma": "key-gamma", "delta": "key-delta"}
 KEY_OF = {"alpha": "key-alpha", "beta": "key-beta", "gamma": "key-gamma"}
 ALL_KEYS = frozenset(CLIENTS.values())
 TENANTS = [*sorted(ALL_KEYS), "key-ghost"]
@@ -59,7 +59,7 @@ def _resolver() -> ClientSlugResolver:
         ("access/alpha.read", "write", False),
         ("access/alpha.write", "write", True),
         ("access/alpha.write", "read", False),
-        ("access/ALPHA.write", "write", True),
+        ("access/ALPHA.write", "write", False),
     ],
 )
 def test_tenant_selector_suffix_gates_the_action(selector: str, action: str, allowed: bool) -> None:
@@ -161,7 +161,7 @@ def test_unknown_and_unselected_tenants_are_told_apart(tenant: str, reason: Acce
 
 
 def test_an_ambiguous_slug_selects_neither_client() -> None:
-    clients = ClientSlugResolver.from_client_keys(clients={"Dup": "key-1", "dup": "key-2", "Solo": "key-3"})
+    clients = ClientSlugResolver.from_client_keys(clients={"dup": "key-1", "dup ": "key-2", "Solo": "key-3"})
 
     results = [
         check_access(
@@ -179,7 +179,7 @@ def test_an_ambiguous_slug_selects_neither_client() -> None:
 
 @pytest.mark.parametrize("action", ["read", "write"])
 def test_a_wildcard_grant_still_selects_the_clients_whose_slug_is_ambiguous(action: str) -> None:
-    clients = ClientSlugResolver.from_client_keys(clients={"Dup": "key-1", "dup": "key-2", "Solo": "key-3"})
+    clients = ClientSlugResolver.from_client_keys(clients={"dup": "key-1", "dup ": "key-2", "Solo": "key-3"})
 
     results = {
         key: check_access(
@@ -423,7 +423,7 @@ def test_allowed_tenants_returns_all_for_a_wildcard_and_the_named_set_otherwise(
 
     everyone = allowed_tenants(scopes=["user/*.*", "access/*.*"], resource="chat", action="read", clients=clients)
     named = allowed_tenants(
-        scopes=["user/*.*", "access/alpha.*", "access/BETA.read", "access/gamma.write"],
+        scopes=["user/*.*", "access/alpha.*", "access/beta.read", "access/gamma.write"],
         resource="chat",
         action="read",
         clients=clients,
@@ -523,8 +523,8 @@ HAND_BUILT_RESOLVERS = [
         keys_by_slug=MappingProxyType({"alpha": "key-alpha", "beta": "key-beta"}),
         all_keys=frozenset({"key-alpha", "key-delta"}),
     ),
-    ClientSlugResolver.from_client_keys(clients=CLIENTS, is_eligible=lambda name, key: name != "Delta"),
-    ClientSlugResolver.from_client_keys(clients={"Alpha": "key-alpha", "alpha": "key-beta", "Gamma": "key-gamma"}),
+    ClientSlugResolver.from_client_keys(clients=CLIENTS, is_eligible=lambda name, key: name != "delta"),
+    ClientSlugResolver.from_client_keys(clients={"alpha": "key-alpha", "alpha ": "key-beta", "gamma": "key-gamma"}),
 ]
 
 
@@ -650,11 +650,11 @@ LITERAL_TABLE: list[tuple[list[str], str, str, str, AccessDenialReason | None]] 
     (["system/*.write", "access/alpha.*"], "key-alpha", "chat", "write", None),
     (["user/*.*", "access/*.*", "patient/x.read"], "key-alpha", "chat", "read", P),
     (["user/*.*", "access/alpha.*", "openid\tpatient/x.read"], "key-alpha", "chat", "read", P),
-    (["user/a.b.read", "access/alpha.*"], "key-alpha", "a.b", "read", None),
+    (["user/a.b.read", "access/alpha.*"], "key-alpha", "a.b", "read", M),
     (["user/a.*", "access/alpha.*"], "key-alpha", "a.b", "read", M),
     (["user/*.*", "access/alpha.*"], "key-alpha", "*", "read", M),
     (["user/*.*", "access/alpha.*"], "key-alpha", "chat", "*", M),
-    (["user/*.*", "access/Alpha.*"], "key-alpha", "chat", "read", None),
+    (["user/*.*", "access/Alpha.*"], "key-alpha", "chat", "read", N),
     (["user/*.*", "Access/alpha.*"], "key-alpha", "chat", "read", N),
     (["user/chat.read"], "key-alpha", "chat", "read", N),
     ([], "key-alpha", "chat", "read", M),
@@ -731,7 +731,7 @@ def test_a_failure_in_the_slug_lookup_alone_denies_and_never_allows(
 
 
 def test_a_client_rejected_by_is_eligible_is_absent_from_all_keys_and_not_selected_by_the_wildcard() -> None:
-    clients = ClientSlugResolver.from_client_keys(clients=CLIENTS, is_eligible=lambda name, key: name != "Delta")
+    clients = ClientSlugResolver.from_client_keys(clients=CLIENTS, is_eligible=lambda name, key: name != "delta")
     scopes = ["user/*.*", "access/*.*"]
 
     selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clients=clients)
@@ -794,3 +794,45 @@ def test_a_union_of_per_action_selectors_selects_each_tenant_only_for_its_own_ac
     for tenant in sorted(ALL_KEYS):
         decision = check_access(scopes=scopes, tenant=tenant, resource="chat", action=action, clients=_resolver())
         assert decision.allowed is (tenant in expected_keys)
+
+
+@pytest.mark.parametrize(
+    ("scope", "allowed"),
+    [("access/bwell.read", True), ("access/BWELL.read", False), ("access/Bwell.read", False)],
+)
+def test_the_slug_matches_the_client_name_exactly_with_no_case_folding(scope: str, allowed: bool) -> None:
+    clients = ClientSlugResolver.from_client_keys(clients={"bwell": "key-bwell"})
+
+    decision = check_access(
+        scopes=["user/*.*", scope], tenant="key-bwell", resource="chat", action="read", clients=clients
+    )
+    selection = allowed_tenants(scopes=["user/*.*", scope], resource="chat", action="read", clients=clients)
+
+    assert decision.allowed is allowed
+    assert selection.keys == (frozenset({"key-bwell"}) if allowed else frozenset())
+
+
+@pytest.mark.parametrize("scope", ["access/foo.bar.read", "access/foo.bar.*", "access/foo.read"])
+def test_a_client_whose_name_contains_a_dot_cannot_be_selected_by_slug_only_by_the_wildcard(scope: str) -> None:
+    clients = ClientSlugResolver.from_client_keys(clients={"foo.bar": "key-dot"})
+
+    by_slug = check_access(
+        scopes=["user/*.*", scope], tenant="key-dot", resource="chat", action="read", clients=clients
+    )
+    by_wildcard = check_access(
+        scopes=["user/*.*", "access/*.*"], tenant="key-dot", resource="chat", action="read", clients=clients
+    )
+
+    assert by_slug == AccessDecision(allowed=False, reason=AccessDenialReason.TENANT_NOT_SELECTED)
+    assert by_wildcard.allowed is True
+
+
+@pytest.mark.parametrize("resource", ["a.b", "a.", ".b", "chat.read"])
+def test_a_resource_name_containing_a_dot_denies_even_when_a_scope_names_it(resource: str) -> None:
+    scopes = ["user/*.*", f"user/{resource}.read", "access/*.*"]
+
+    decision = check_access(scopes=scopes, tenant="key-alpha", resource=resource, action="read", clients=_resolver())
+    selection = allowed_tenants(scopes=scopes, resource=resource, action="read", clients=_resolver())
+
+    assert decision == AccessDecision(allowed=False, reason=AccessDenialReason.MISSING_SCOPE)
+    assert selection.all_tenants is False and selection.keys == frozenset()

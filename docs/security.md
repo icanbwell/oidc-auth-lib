@@ -78,16 +78,17 @@ contexts are equal, and the held resource and action each equal the required one
 - `user/` and `system/` are interchangeable, both directions. Nothing else is aliased.
 - `*` is never accepted as a context. No trimming and no case folding.
 - A required wildcard is covered only by an equal scope.
-- The resource and action split at the last `.`, so a dotted resource fails closed.
+- A resource name never contains a `.` (fhir-server splits the scope at its first dot): `check_access` denies such a resource name with `MISSING_SCOPE`, and a held `user/a.b.read` never covers `a.b`.
 
 ### 3.2 Selecting tenants (`tenant_selector_from_access_scope`, `ClientSlugResolver`)
 
-An `access/<slug>.<suffix>` scope selects the client whose name (stripped, ASCII letters lowercased) equals the slug:
+An `access/<slug>.<suffix>` scope selects the client whose name (stripped of surrounding whitespace) equals the slug exactly, with no case folding, as in fhir-server:
 `.*` for both actions, `.read` for the action `read` only, `.write` for the action `write` only (per action, as in fhir-server's `getAccessCodesFromScopes`). SMART v2 letter suffixes, a missing suffix and an
 empty slug select nothing. The prefix and suffix match case-sensitively; a padded scope, or a slug with whitespace or a
 non-printing character, selects nothing. `slug_from_access_scope` is unchanged and knows only `.*` and `.read`.
 
-- Two client names that lowercase alike make the slug ambiguous: it selects nothing.
+- Two client names that are equal after stripping make the slug ambiguous: it selects nothing. `access/BWELL.read` does not select a client named `bwell`.
+- A slug never contains a `.` (fhir-server splits at the first dot): `access/foo.bar.read` selects nothing, so a client whose name contains a dot cannot be selected by slug, only by the wildcard.
 - `access/*.*` (and `.read`, `.write` forms, per action) always select every client in the resolver (`clients.all_keys`), as in fhir-server; there is no switch.
   The wildcard includes clients whose own slug is ambiguous. The tenant must still be a known client key.
 - `access/*.*` alone grants nothing: a covering resource scope is also required.

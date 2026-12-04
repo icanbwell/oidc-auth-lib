@@ -99,9 +99,13 @@ selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clien
   `access/<slug>.write` only for `write`. The wildcard slug (`access/*.*`, `access/*.read`, `access/*.write`) **always** selects every
   eligible client (`clients.all_keys`) for the suffix's action or actions; there is no switch and no parameter (4.0.0 and 4.0.1 had
   `allow_all_tenants`). The tenant must still be a known client key under a wildcard grant (`UNKNOWN_TENANT` otherwise, fail closed: a deliberate
-  stricter-than-fhir-server choice, see ADR 0002 decision 13). Slug rules are unchanged: ASCII-lowercase
-  match to the client name, exact case-sensitive prefix and suffix, no padding or non-printing characters, an ambiguous slug
-  selects nothing. `slug_from_access_scope` keeps its contract (`.*` and `.read` only); the suffix-aware reader is
+  stricter-than-fhir-server choice, see ADR 0002 decision 13). Slug rules (as in fhir-server, 4.0.2): the slug matches the client name exactly
+  (the name is stripped of surrounding whitespace; **no case folding**, so `access/BWELL.read` does not select a client named `bwell`),
+  the prefix and suffix match case-sensitively, a padded scope or a slug with whitespace or a non-printing character selects nothing, and
+  an ambiguous slug (two client names equal after stripping) selects nothing. **A slug and a resource name never contain a `.`**:
+  fhir-server splits `access/<code>.<suffix>` and `user/<resource>.<action>` at the first dot, so `access/foo.bar.read` selects nothing
+  and `user/a.b.read` never covers a resource named `a.b`. A client whose name contains a dot therefore cannot be selected by slug (only by
+  the wildcard, which still selects it), and `check_access` denies a resource name containing a dot (`MISSING_SCOPE`). `slug_from_access_scope` keeps its contract (`.*` and `.read` only); the suffix-aware reader is
   `oidcauthlib.authorization.client_slugs.tenant_selector_from_access_scope`.
 - **Admin scopes gate routes only (as in fhir-server).** `admin/` scopes give no tenant, resource or data access: `check_access` and
   `allowed_tenants` ignore them and an administrator has no bypass. A service gates its admin routes with `has_admin_scopes(scopes=..., required_scopes=...)`
@@ -143,9 +147,26 @@ because no consumer had adopted 4.0.x in production; a service that already pinn
 | `allowed_tenants(..., allow_all_tenants=..., admin_scopes=...)` | `allowed_tenants(scopes, resource, action, clients)` |
 | `admin_scopes` made a holder an administrator, allowed for any resource and tenant | removed. `admin/` scopes gate admin routes only: use `has_admin_scopes` on the route and `validate_admin_scopes` at startup |
 | `allow_all_tenants=False` made `access/*.*` select nothing (machine tokens stayed tenant-less) | removed. `access/*.*`, `.read` and `.write` always select every eligible client for the suffix's action(s), as in fhir-server. A service whose machine tokens carry `access/*.*` plus a covering `user/` scope now allows them for every known tenant |
-| `TenantSelection(all_tenants, keys, unrestricted)` | `TenantSelection(all_tenants, keys, reason)` (`reason` is new in 4.0.2, see "Failure behaviour"); there is no administrator shape and no "apply no filter" shape |
+| `TenantSelection(all_tenants, keys, unrestricted)` | `TenantSelection(all_tenants, keys, reason)` (`reason` is new in 4.0.2, see "Failure behaviour"); there is no administrator shape and no "apply no filter" shape. A `TenantSelection` is now **falsy when it holds no tenant** (earlier text said it was always truthy), so `if selection:` is false for every denial |
+| a slug matched a client name case-insensitively (ASCII) and could contain a `.` | the slug matches the client name exactly, with no case folding, and neither a slug nor a resource name may contain a `.` (first-dot rule, as in fhir-server); `access/Alpha.read` no longer selects a client named `alpha`, and a client or resource whose name has a dot cannot be selected by slug |
 | `AccessDenialReason` (four members) | the same four (`PATIENT_SCOPE`, `UNKNOWN_TENANT`, `TENANT_NOT_SELECTED`, `MISSING_SCOPE`; none was removed) plus the additive `RESOLVER_ERROR` (see "Failure behaviour"). `TenantSelection` gains the optional field `reason` (`None` except `RESOLVER_ERROR`) |
 | `validate_admin_scopes`, `AdminScopesConfigurationError`, `has_admin_scopes` | kept; they now describe a route gate, not an administrator. The refusal of an admin set with an `access/` entry or only generic scopes is kept |
+
+#### Release notes for 4.0.2
+
+- **Version.** The number is 4.0.2, not a new major, **by owner decision (2026-12-03)**, although it removes parameters and changes results of
+  calls that were valid in 4.0.0 and 4.0.1. A consumer whose requirement is open (`oidcauthlib>=4.0.0`, `>=4.0.1` or `>=3.2.0`) picks 4.0.2
+  up on its next relock and must change its calls first.
+- **Removed:** the `admin_scopes` and `allow_all_tenants` parameters of `check_access` and `allowed_tenants`; `TenantSelection.unrestricted`.
+  There is deliberately no compatibility shim: a call that still passes either parameter fails on the call path with
+  `TypeError: ... got an unexpected keyword argument 'admin_scopes'` (or `'allow_all_tenants'`). Ignoring `allow_all_tenants=False` would
+  silently widen access, so the call must fail until the caller is migrated.
+- **Added:** `AccessDenialReason.RESOLVER_ERROR` and `TenantSelection.reason` (a failing client resolver, see "Handling `RESOLVER_ERROR`").
+- **Changed:** `TenantSelection` is falsy when it holds no tenant (it was always truthy); the slug matches the client name exactly with no case
+  folding; a `.` in a slug or in a resource name selects nothing or denies `MISSING_SCOPE`; `access/*.*`, `.read` and `.write` always select every
+  eligible client; `admin/` scopes no longer affect `check_access` or `allowed_tenants`.
+- **Differences that remain from fhir-server** are listed in `docs/authorization-decision-table.md` (section e) and ADR 0002, and checked against
+  fhir-server's own parser by `docs/fhir-server-parity.md`.
 
 ### Removed in 4.0.0 and migration
 

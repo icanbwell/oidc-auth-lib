@@ -235,7 +235,7 @@ def validate_admin_scopes(*, admin_scopes: Iterable[str]) -> None:
 
 
 def _is_clean_name(*, value: object) -> bool:
-    """True for a non-blank, printable, unpadded string without whitespace, ``*`` or ``/``."""
+    """True for a non-blank, printable, unpadded string without whitespace, ``*``, ``/`` or ``.``."""
     return (
         isinstance(value, str)
         and bool(value)
@@ -244,6 +244,7 @@ def _is_clean_name(*, value: object) -> bool:
         and not any(char.isspace() for char in value)
         and WILDCARD not in value
         and "/" not in value
+        and "." not in value
     )
 
 

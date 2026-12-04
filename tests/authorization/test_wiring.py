@@ -17,7 +17,7 @@ from oidcauthlib.authorization.client_keys import (
 )
 from oidcauthlib.authorization.client_slugs import ClientSlugResolver
 
-RAW_CLIENTS = "One=key-1,Two=key-2"
+RAW_CLIENTS = "one=key-1,two=key-2"
 
 
 def _clients(*, raw: str = RAW_CLIENTS) -> ClientSlugResolver:
@@ -29,7 +29,8 @@ def _clients(*, raw: str = RAW_CLIENTS) -> ClientSlugResolver:
     [
         ({"scope": "user/chat.read access/one.*"}, "key-1", True),
         ({"scope": "user/chat.read access/one.*"}, "key-2", False),
-        ({"scp": ["user/chat.read", "access/TWO.*", "access/one.*"]}, "key-2", True),
+        ({"scp": ["user/chat.read", "access/two.*", "access/one.*"]}, "key-2", True),
+        ({"scp": ["user/chat.read", "access/TWO.*", "access/ONE.*"]}, "key-2", False),
         ({"scope": "user/*.* access/*.*"}, "key-2", True),
         ({"scope": "user/chat.read,access/one.*"}, "key-1", False),
         ({"scope": "user/chat.read access/one.* patient/x.read"}, "key-1", False),
@@ -58,7 +59,7 @@ def test_claims_to_a_tenant_filter_and_a_denial_reason() -> None:
     assert decision == AccessDecision(allowed=False, reason=AccessDenialReason.TENANT_NOT_SELECTED)
 
 
-@pytest.mark.parametrize("raw", ["One=key-1,no-equals", "One=key-1,one=key-2", '{"One": null}', '{"One": "key-1"'])
+@pytest.mark.parametrize("raw", ["One=key-1,no-equals", "One=key-1,One =key-2", '{"One": null}', '{"One": "key-1"'])
 def test_a_malformed_mapping_fails_at_startup_instead_of_reaching_the_resolver(raw: str) -> None:
     with pytest.raises(ClientKeysFormatError):
         _clients(raw=raw)

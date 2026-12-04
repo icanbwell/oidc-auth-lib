@@ -37,9 +37,9 @@ process.stdout.write(JSON.stringify({ fhir_server_commit: commit, rows: out }) +
 The scope strings are the distinct `scope` values in the fixture. To add a case, add it to the list, regenerate, and
 either confirm the library agrees or add the new difference to `KNOWN_DEVIATIONS` with its reason.
 
-Known deviations found when the fixture was first generated (fhir-server `2464fc0`): the library folds ASCII case of
-the slug (fhir-server matches the tag exactly); the library accepts a dot inside a slug (fhir-server's parser selects
-nothing for `access/a.b.read`); the library never selects on SMART v2 letter suffixes; the library refuses a slug with a
-non-printing character (fhir-server keeps it as a literal tag); and a comma inside a scope becomes part of the library's
-slug (it matches no client). A slug containing `*` other than the exact wildcard (`access/al*.read`) is a literal slug
-in both, so it matches no client and is never a wildcard.
+Differences found when the fixture was generated (fhir-server `2464fc0`), and the state after the exact-slug and first-dot
+alignment of 4.0.2: the library matched fhir-server's slug case and dot handling only after those two changes (the fixture first showed ASCII
+case folding, a dotted slug and a comma inside a scope as differences; they are fixed and no longer listed). Two differences remain and are
+listed in `KNOWN_DEVIATIONS`: the library never selects on SMART v2 letter suffixes (fhir-server does when v2 is enabled), and the library refuses a
+slug with a non-printing character (fhir-server keeps it as a literal tag that equals no client). A slug containing `*` other than the exact
+wildcard (`access/al*.read`) is a literal slug in both, so it matches no client and is never a wildcard.

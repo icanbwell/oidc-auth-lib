@@ -14,16 +14,16 @@ from oidcauthlib.authorization.client_keys import (
 from oidcauthlib.authorization.client_slugs import ClientSlugResolver
 
 KEYS = ("synthetic-key-alpha", "synthetic-key-beta", "synthetic-key-dup-1", "synthetic-key-dup-2")
-NAMES = ("SyntheticAlpha", "SyntheticBeta", "SyntheticDup", "syntheticdup")
+NAMES = ("SyntheticAlpha", "SyntheticBeta", "SyntheticDup", "SyntheticDup ")
 HOLDERS = ("synthetic-subject-1", "synthetic.person@example.invalid")
 SENSITIVE = (*KEYS, *NAMES, *HOLDERS)
 RAW_MAPPING = ",".join(f"{name}={key}" for name, key in zip(NAMES, KEYS, strict=True))
 POOL = [
     "user/chat.read",
     "user/*.*",
-    "access/syntheticalpha.*",
+    "access/SyntheticAlpha.*",
     "access/*.*",
-    "access/syntheticdup.*",
+    "access/SyntheticDup.*",
     "access/unknown.*",
     "patient/*.read",
     "system/*.*",
@@ -31,9 +31,9 @@ POOL = [
 ]
 
 
-# The ambiguity warning names the slug (the lowercased client name) by design, so the lowercase
+# The ambiguity warning names the slug (the stripped client name) by design, so that
 # name is not sensitive in log output; every key, every other spelling of a name and every holder is.
-LOG_SENSITIVE = tuple(value for value in SENSITIVE if value != "syntheticdup")
+LOG_SENSITIVE = tuple(value for value in SENSITIVE if value != "SyntheticDup")
 
 
 def _assert_clean(text: str, *, sensitive: tuple[str, ...] = SENSITIVE) -> None:
@@ -127,14 +127,14 @@ def test_the_lenient_parser_logs_no_key_or_name(raw: str, caplog: pytest.LogCapt
     "raw",
     [
         "SyntheticAlpha=synthetic-key-alpha,SyntheticAlpha=synthetic-key-beta",
-        "SyntheticAlpha=synthetic-key-alpha,syntheticalpha=synthetic-key-beta",
+        "SyntheticAlpha=synthetic-key-alpha,SyntheticAlpha =synthetic-key-beta",
         "SyntheticAlpha synthetic-key-alpha",
         "SyntheticAlpha=",
         '{"SyntheticAlpha": 12, "SyntheticBeta": "synthetic-key-beta"}',
         '{"SyntheticAlpha": "synthetic-key-alpha", "SyntheticAlpha": "synthetic-key-beta"}',
         '{"SyntheticAlpha": "synthetic-key-alpha"',
     ],
-    ids=["repeat", "case-repeat", "no-equals", "blank-key", "non-string-value", "json-repeat", "bad-json"],
+    ids=["repeat", "strip-repeat", "no-equals", "blank-key", "non-string-value", "json-repeat", "bad-json"],
 )
 def test_the_strict_parser_error_never_contains_a_key_or_name(raw: str) -> None:
     with pytest.raises(ClientKeysFormatError) as raised:

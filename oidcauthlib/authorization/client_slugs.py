@@ -5,16 +5,17 @@
 
 A slug is the text between ``access/`` and the trailing ``.*`` or ``.read`` of the scope. The
 prefix and suffix match exactly and case-sensitively, like the FHIR server's own
-``access/`` check. The slug selects the client whose name, stripped and with ASCII
-letters lowercased, equals the slug stripped and lowercased the same way; other
-characters are never folded, so ``ß`` and ``SS`` stay different. One slug selects one
-key. A slug that matches no name is unmapped; two names that lowercase alike make the
-slug ambiguous, and an ambiguous slug selects nothing (logged by slug only, never by
-key). The ``*`` slug is the wildcard and never selects a single key.
+``access/`` check. The slug selects the client whose name, stripped of surrounding
+whitespace, equals the slug exactly, as in fhir-server (4.0.2): no case folding, so
+``access/BWELL.read`` does not select a client named ``bwell``. One slug selects one
+key. A slug that matches no name is unmapped; two names that are equal after stripping
+make the slug ambiguous, and an ambiguous slug selects nothing (logged by slug only,
+never by key). A slug never contains a ``.`` (fhir-server splits the scope at its first
+dot), so a client whose name contains a dot cannot be selected by slug (only by the
+wildcard). The ``*`` slug is the wildcard and never selects a single key.
 """
 
 import logging
-import string
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -30,21 +31,16 @@ ACCESS_SCOPE_SUFFIXES = (".*", ".read")
 WILDCARD_SLUG = "*"
 
 
-_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
-
-
 def normalize_slug(*, slug: str) -> str:
-    """Strip a slug or a client name and lowercase its ASCII letters so they compare equal.
+    """Strip a slug or a client name so they compare equal; the case is never folded (4.0.2).
 
-    Only ``A`` to ``Z`` is folded. ``str.casefold`` would also map ``ß`` to ``ss`` and the
-    Kelvin sign to ``k``, which would let a scope the identity provider treats as different
-    select a client.
+    fhir-server matches the access code exactly, so ``Alpha`` and ``alpha`` are different slugs.
     """
-    return slug.strip().translate(_ASCII_LOWER)
+    return slug.strip()
 
 
 def slug_from_access_scope(*, scope: str) -> str | None:
-    """The slug of an ``access/<slug>.*`` or ``access/<slug>.read`` scope, normalized; ``None`` for any other scope.
+    """The slug of an ``access/<slug>.*`` or ``access/<slug>.read`` scope; ``None`` for any other scope.
 
     This follows the FHIR server's v1 suffix handling for ``access/`` scopes (``access/<code>.read`` grants
     tenant ``<code>`` for reads, ``access/*.read`` is the wildcard code), restricted to the
@@ -53,9 +49,9 @@ def slug_from_access_scope(*, scope: str) -> str | None:
     (``access/.*``) all give ``None``.
 
     The ``access/`` prefix and the suffix match exactly and case-sensitively, so ``Access/Tenant.*``,
-    ``ACCESS/TENANT.*`` and ``access/Tenant.Read`` give ``None``. The slug is normalized with
-    ``normalize_slug``: ``access/Tenant.*`` and ``access/Tenant.read`` give ``tenant``, and ``access/*.*``
-    and ``access/*.read`` give ``*``. The scope is not stripped: a padded scope gives ``None``, because a
+    ``ACCESS/TENANT.*`` and ``access/Tenant.Read`` give ``None``. The slug keeps its case, as in fhir-server
+    (``access/Tenant.*`` gives ``Tenant``), and ``access/*.*`` and ``access/*.read`` give ``*``. A slug
+    containing a ``.`` gives ``None`` (fhir-server splits at the first dot). The scope is not stripped: a padded scope gives ``None``, because a
     held scope must not grant more than the server would. For the same reason a slug with padding or a non-printing character gives ``None``: the raw
     text between the prefix and the suffix must equal its own ``strip()``, contain no whitespace character
     (space, tab, newline, no-break space) and be printable (so a zero-width space or a control character is
@@ -75,10 +71,10 @@ def slug_from_access_scope(*, scope: str) -> str | None:
 
 
 def _normalized_clean_slug(*, raw: str) -> str | None:
-    """``raw`` normalized, or ``None`` when it is empty, padded, or holds whitespace or a non-printing character."""
-    if not raw or raw != raw.strip() or not raw.isprintable() or any(char.isspace() for char in raw):
+    """``raw`` as is, or ``None`` when it is empty, padded, holds whitespace, a non-printing character or a ``.``."""
+    if not raw or raw != raw.strip() or not raw.isprintable() or "." in raw or any(char.isspace() for char in raw):
         return None
-    return normalize_slug(slug=raw)
+    return raw
 
 
 # Suffix to the action it selects; ``*`` selects every action. Checked longest first.
@@ -112,7 +108,7 @@ class ClientSlugResolver:
     """Slug to its one client key, and every eligible client key.
 
     ``all_keys`` is what the wildcard slug (``access/*.*``, ``access/*.read`` or ``access/*.write``) always selects. It holds every
-    eligible client's key, including the keys of clients whose slug is ambiguous (which
+    eligible client's key, including the keys of clients whose slug is ambiguous or contains a dot (which
     ``keys_for`` refuses one by one). Client keys identify tenants, so both fields stay
     out of ``repr``.
     """
@@ -157,11 +153,12 @@ class ClientSlugResolver:
             )
         keys_by_slug: dict[str, str] = {}
         for slug, keys in keys_by_slug_candidates.items():
-            if slug == WILDCARD_SLUG:
+            if slug == WILDCARD_SLUG or "." in slug:
+                # The wildcard never selects one key; a dotted name cannot be named by a scope (first-dot rule).
                 continue
             if len(keys) > 1:
                 logger.warning(
-                    "Client names that lowercase to %s are ambiguous; the access slug selects no client",
+                    "Client names that are equal after stripping (%s) are ambiguous; the access slug selects no client",
                     slug,
                 )
                 continue
