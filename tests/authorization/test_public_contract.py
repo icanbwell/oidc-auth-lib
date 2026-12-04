@@ -25,8 +25,8 @@ from oidcauthlib.authorization.client_slugs import ACCESS_SCOPE_SUFFIXES
 @pytest.mark.parametrize(
     ("function", "parameters"),
     [
-        (check_access, ["scopes", "tenant", "resource", "action", "clients", "allow_all_tenants", "admin_scopes"]),
-        (allowed_tenants, ["scopes", "resource", "action", "clients", "allow_all_tenants", "admin_scopes"]),
+        (check_access, ["scopes", "tenant", "resource", "action", "clients"]),
+        (allowed_tenants, ["scopes", "resource", "action", "clients"]),
         (has_admin_scopes, ["scopes", "required_scopes"]),
         (scopes_from_claims, ["claims"]),
         (scopes_satisfy, ["held_scopes", "required_scopes", "deny_scope_prefixes"]),
@@ -47,8 +47,11 @@ def test_every_public_function_takes_its_documented_parameters_by_keyword_only(
 
 
 @pytest.mark.parametrize("function", [check_access, allowed_tenants])
-def test_allow_all_tenants_is_required_with_no_default(function: Callable[..., Any]) -> None:
-    assert inspect.signature(function).parameters["allow_all_tenants"].default is inspect.Parameter.empty
+@pytest.mark.parametrize("removed", ["allow_all_tenants", "admin_scopes"])
+def test_the_parameters_removed_in_4_0_2_are_gone(function: Callable[..., Any], removed: str) -> None:
+    assert removed not in inspect.signature(function).parameters
+    with pytest.raises(TypeError):
+        function(scopes=[], tenant="t", resource="chat", action="read", clients=ClientSlugResolver(), **{removed: True})
 
 
 def test_access_scope_suffixes_are_pinned() -> None:
@@ -82,7 +85,7 @@ def test_enum_values_are_stable_strings_services_may_store_or_use_as_labels(memb
     assert member == value
 
 
-def test_denial_reasons_are_exactly_the_documented_four() -> None:
+def test_denial_reasons_are_exactly_the_documented_four_unchanged_since_4_0_0() -> None:
     assert {reason.value for reason in AccessDenialReason} == {
         "patient_scope",
         "unknown_tenant",
@@ -93,7 +96,7 @@ def test_denial_reasons_are_exactly_the_documented_four() -> None:
 
 @pytest.mark.parametrize(
     ("cls", "fields"),
-    [(AccessDecision, ["allowed", "reason"]), (TenantSelection, ["all_tenants", "keys", "unrestricted"])],
+    [(AccessDecision, ["allowed", "reason"]), (TenantSelection, ["all_tenants", "keys"])],
 )
 def test_the_result_types_are_frozen_dataclasses_with_the_documented_fields(cls: type, fields: list[str]) -> None:
     assert [field.name for field in dataclasses.fields(cls)] == fields
@@ -113,19 +116,12 @@ def test_an_allowed_decision_has_no_reason_and_a_denied_one_has_one() -> None:
         AccessDecision(allowed=False, reason=None)
 
 
-@pytest.mark.parametrize("function", [check_access, allowed_tenants])
-def test_admin_scopes_default_to_no_administrator(function: Callable[..., Any]) -> None:
-    assert tuple(inspect.signature(function).parameters["admin_scopes"].default) == ()
-
-
-def test_a_tenant_selection_keeps_its_keys_immutable_and_unrestricted_implies_all_tenants() -> None:
-    with pytest.raises(ValueError):
-        TenantSelection(all_tenants=False, keys=frozenset(), unrestricted=True)
+def test_a_tenant_selection_keeps_its_keys_immutable() -> None:
     with pytest.raises(TypeError):
         TenantSelection(all_tenants=False, keys="synthetic-key-alpha")  # type: ignore[arg-type]  # off-type input
     selection = TenantSelection(all_tenants=False, keys={"synthetic-key-alpha"})  # type: ignore[arg-type]  # a set
     assert isinstance(selection.keys, frozenset)
-    assert selection.unrestricted is False
+    assert not hasattr(selection, "unrestricted")
 
 
 def test_check_access_never_raises_on_hostile_input() -> None:
@@ -135,7 +131,6 @@ def test_check_access_never_raises_on_hostile_input() -> None:
         resource="\x00",
         action="\x00",
         clients=ClientSlugResolver(),
-        allow_all_tenants=False,
     )
 
     assert decision.allowed is False

@@ -52,10 +52,7 @@ def test_building_the_resolver_logs_no_key_or_name(caplog: pytest.LogCaptureFixt
     _assert_log_clean(caplog.text)
 
 
-@pytest.mark.parametrize("allow_all_tenants", [False, True], ids=["wildcard-off", "wildcard-on"])
-def test_no_decision_logs_a_key_a_name_or_a_scope_holder(
-    allow_all_tenants: bool, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_no_decision_logs_a_key_a_name_or_a_scope_holder(caplog: pytest.LogCaptureFixture) -> None:
     clients = ClientSlugResolver.from_client_keys(clients=dict(zip(NAMES, KEYS, strict=True)))
     with caplog.at_level(logging.DEBUG):
         for size in range(4):
@@ -68,7 +65,6 @@ def test_no_decision_logs_a_key_a_name_or_a_scope_holder(
                         resource="chat",
                         action="read",
                         clients=clients,
-                        allow_all_tenants=allow_all_tenants,
                     )
                     _assert_clean(repr(decision))
                 selection = allowed_tenants(
@@ -76,7 +72,6 @@ def test_no_decision_logs_a_key_a_name_or_a_scope_holder(
                     resource="chat",
                     action="read",
                     clients=clients,
-                    allow_all_tenants=allow_all_tenants,
                 )
                 _assert_clean(repr(selection))
 

@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 ACCESS_SCOPE_PREFIX = "access/"
 # The suffixes ``slug_from_access_scope`` accepts. ``.write`` is read only by ``tenant_selector_from_access_scope``.
 ACCESS_SCOPE_SUFFIXES = (".*", ".read")
-# ``access/*.*`` and ``access/*.read``: every client in the mapping, unless a caller opts out.
+# ``access/*.*``, ``access/*.read`` and ``access/*.write``: every eligible client, as in fhir-server (no opt-out).
 WILDCARD_SLUG = "*"
 
 
@@ -92,8 +92,10 @@ def tenant_selector_from_access_scope(*, scope: str) -> tuple[str, str] | None:
     client for that action only (``*``: any action). The slug follows the same clean-slug and normalization rules
     as ``slug_from_access_scope`` (exact case-sensitive prefix and suffix, no padding, no whitespace, printable),
     and ``access/*.<suffix>`` gives the wildcard slug ``*``. SMART v2 letter suffixes, a missing suffix, an empty
-    slug and a padded scope give ``None``. ``.write`` selection is new grant semantics, unlike the FHIR server's
-    read-only treatment of ``access/`` suffixes handled by ``slug_from_access_scope`` (see ADR 0002).
+    slug and a padded scope give ``None``. ``.write`` selects like ``.read``, for the action ``write``. This is the
+    fhir-server model: ``getAccessCodesFromScopes`` selects per action, so a CRUDS suffix must satisfy the requested
+    action (``.*`` satisfies every action, ``.read`` only read, ``.write`` only write). It is unlike
+    ``slug_from_access_scope``, which keeps its older ``.*``/``.read``-only contract (see ADR 0002).
     """
     if not scope.startswith(ACCESS_SCOPE_PREFIX):
         return None
@@ -109,7 +111,7 @@ def tenant_selector_from_access_scope(*, scope: str) -> tuple[str, str] | None:
 class ClientSlugResolver:
     """Slug to its one client key, and every eligible client key.
 
-    ``all_keys`` is what the wildcard slug (``access/*.*`` or ``access/*.read``) selects unless a caller opts out. It holds every
+    ``all_keys`` is what the wildcard slug (``access/*.*``, ``access/*.read`` or ``access/*.write``) always selects. It holds every
     eligible client's key, including the keys of clients whose slug is ambiguous (which
     ``keys_for`` refuses one by one). Client keys identify tenants, so both fields stay
     out of ``repr``.

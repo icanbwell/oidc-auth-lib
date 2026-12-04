@@ -67,7 +67,7 @@ def has_admin_scopes(*, scopes: Iterable[str], required_scopes: Collection[str])
     True, so an empty requirement (for example an unset setting) would otherwise
     admit every verified token. A requirement list with a blank entry is False for
     the same reason (see ``has_blank_scope``). This is the one check every
-    administrator path applies to the merged scope set.
+    admin route gate applies to the merged scope set.
 
     Args:
         scopes: the scopes the caller holds; non-string entries are ignored.

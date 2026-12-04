@@ -18,33 +18,28 @@ A caller holds two kinds of scope:
   wildcards such as ``user/*.*`` cover, see ``scope_covers``) that says which resource and action it may use;
 * a tenant scope ``access/<slug>.<suffix>`` that says which clients (tenants) it may use them on.
 
-Order of the rules in ``check_access``:
+Order of the rules in ``check_access`` (the full decision table is in ``docs/authorization-decision-table.md``):
 
-1. any ``patient/`` scope denies ``PATIENT_SCOPE``, even with admin or wildcard scopes;
-2. an ``action`` that is not exactly ``read`` or ``write`` denies ``MISSING_SCOPE``, even for an administrator or a
-   wildcard holder: the action set is closed (owner decision 2026-12-02; additions would be additive);
-3. every ``admin_scopes`` entry held exactly (and the list usable and non-empty): allowed for any resource and
-   non-blank tenant, not checked against the resolver;
-4. no held scope covers ``user/<resource>.<action>``: ``MISSING_SCOPE``;
-5. the tenant is not a client in the resolver: ``UNKNOWN_TENANT``;
-6. no tenant scope selects the tenant for this action: ``TENANT_NOT_SELECTED``;
-7. otherwise allowed.
+1. any ``patient/`` scope denies ``PATIENT_SCOPE``, even with wildcard scopes;
+2. an ``action`` that is not exactly ``read`` or ``write`` denies ``MISSING_SCOPE``, even for a wildcard
+   holder: the action set is closed (owner decision 2026-12-02; additions would be additive);
+3. no held scope covers ``user/<resource>.<action>``: ``MISSING_SCOPE``;
+4. the tenant is not a client in the resolver: ``UNKNOWN_TENANT``;
+5. no tenant scope selects the tenant for this action: ``TENANT_NOT_SELECTED``;
+6. otherwise allowed.
 
-Tenant selection (``tenant_selector_from_access_scope``; ``.write`` is unreviewed new grant semantics, see ADR 0002):
-``access/<slug>.*`` selects its client for both actions (as in fhir-server), ``access/<slug>.read`` only for the action ``read`` and
-``access/<slug>.write`` only for the action ``write``. ``access/*.*``, ``access/*.read`` and
-``access/*.write`` select every client in the resolver on the same terms, unless the caller passes
-``allow_all_tenants=False``.
+Tenant selection (``tenant_selector_from_access_scope``), per action as in fhir-server's
+``getAccessCodesFromScopes``: ``access/<slug>.*`` selects its client for both actions, ``access/<slug>.read`` only
+for the action ``read`` and ``access/<slug>.write`` only for the action ``write``. ``access/*.*``,
+``access/*.read`` and ``access/*.write`` select every client in the resolver (``clients.all_keys``) for the
+suffix's action or actions. There is no switch: as in fhir-server, the wildcard always selects every client. The
+tenant must still be a known client key (rule 4, fail closed).
 
-Administrator: either the configured ``admin_scopes`` set (an exact all-of match, no wildcard, no ``system/``
-alias; the form fhir-server and fhir-server-ui understand, with ``admin/`` scopes), checked right after the
-``patient/`` deny and allowed for any resource and tenant (the action must still be ``read`` or ``write``); or wildcard scopes (``user/*.*`` plus
-``access/*.*``) with ``allow_all_tenants=True``. A service whose machine tokens carry ``access/*.*`` should
-configure ``admin_scopes`` and pass ``allow_all_tenants=False``: machine tokens stay single-tenant and admins keep
-working with no change in the identity provider.
-
-``allow_all_tenants`` is a required keyword with no default: a service must decide whether ``access/*.*`` selects
-every client (machine tokens commonly carry it). Every current consumer passes ``False``.
+Administrators: there is none in ``check_access``. As in fhir-server, ``admin/`` scopes gate admin ROUTES only
+(``has_admin_scopes``, an exact all-of match, no wildcard, no ``system/`` alias) and grant no tenant, resource or
+data bypass: an ``admin/`` scope has no effect on ``check_access`` or ``allowed_tenants``. A service validates
+its admin route-gate scope set at startup with ``validate_admin_scopes``. Versions 4.0.0 and 4.0.1 had an
+``admin_scopes`` parameter and an ``allow_all_tenants`` switch; 4.0.2 removed both (ADR 0002, decisions 12 and 13).
 
 Both functions fail closed. A bare ``str`` or ``bytes`` passed as ``scopes`` raises ``TypeError`` (the
 ``scopes_satisfy`` convention: it is a caller bug, never one-character scopes); every other bad input denies and
@@ -54,7 +49,7 @@ exists): use them as metric labels only.
 """
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -67,7 +62,6 @@ from oidcauthlib.authorization.client_slugs import (
 from oidcauthlib.authorization.scopes import (
     USER_CONTEXT,
     WILDCARD,
-    has_admin_scopes,
     has_blank_scope,
     has_patient_scope,
     normalize_scope,
@@ -117,13 +111,7 @@ class AccessDecision:
 class TenantSelection:
     """The tenants a caller may use for one resource and action.
 
-    * ``unrestricted``: an administrator (see ``admin_scopes``). Apply no tenant filter at all, which also
-      includes records that carry no tenant tag, as the 3.5.0 administrator tier did. Implies ``all_tenants``.
-      Use it for read filters only. It must not drive a write filter or a write target: an administrator is
-      allowed for a tenant key that is not in the client list, so a write route must validate the tenant
-      itself (owner decision, 2026-12-02).
-    * ``all_tenants``: every client in the resolver that was passed to ``allowed_tenants`` (the wildcard grant, or
-      an administrator). ``keys`` then holds ``clients.all_keys``; it is never an empty set standing for "all".
+    * ``all_tenants``: every client in the resolver that was passed to ``allowed_tenants`` (the wildcard grant). ``keys`` then holds ``clients.all_keys``; it is never an empty set standing for "all".
     * otherwise ``keys`` is the exact set of client keys, and an empty set means no tenant (a denial).
 
     So a denial (``all_tenants=False`` and no keys) can never be read as all tenants. ``keys`` holds client keys,
@@ -132,7 +120,6 @@ class TenantSelection:
 
     all_tenants: bool
     keys: frozenset[str] = field(default=frozenset(), repr=False)
-    unrestricted: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.keys, str | bytes):
@@ -141,8 +128,6 @@ class TenantSelection:
         if not isinstance(self.keys, frozenset):
             # A mutable set would let a caller widen the selection after it was made.
             object.__setattr__(self, "keys", frozenset(self.keys))
-        if self.unrestricted and not self.all_tenants:
-            raise ValueError("an unrestricted selection selects all tenants")
 
 
 _NO_TENANTS = TenantSelection(all_tenants=False, keys=frozenset())
@@ -176,22 +161,22 @@ def _held_scopes(*, scopes: Iterable[object]) -> tuple[str, ...]:
     return held
 
 
-# Scopes every OIDC token carries, so an admin set made only of them would make every caller an administrator.
+# Scopes every OIDC token carries, so an admin set made only of them would let every token through the admin gate.
 GENERIC_SCOPES = frozenset({"openid", "profile", "email", "address", "phone", "offline_access", "groups"})
 _ACCESS_SCOPE_PREFIX = "access/"
 
 
 class AdminScopesConfigurationError(ValueError):
-    """``admin_scopes`` cannot define an administrator. The message names the problem, never a scope value."""
+    """An admin route-gate scope set is unusable. The message names the problem, never a scope value."""
 
 
 def _admin_scopes_problem(*, admin_scopes: Iterable[object]) -> str | None:
-    """Why ``admin_scopes`` cannot define an administrator, or ``None`` when it is empty or usable.
+    """Why ``admin_scopes`` cannot be an admin route-gate scope set, or ``None`` when it is empty or usable.
 
-    An empty set means no administrator and is not a problem. These are problems: not an iterable of scope
+    An empty set means no admin route gate and is not a problem. These are problems: not an iterable of scope
     strings (a bare ``str`` or ``bytes`` would be read as one-character scopes); a blank, non-printing, padded or
     non-string entry; any entry starting with ``access/`` (every service and client-credentials token carries
-    ``access/*.*``, so such a set would make ordinary callers unrestricted administrators); and a set made only of
+    ``access/*.*``, so such a set would let ordinary machine tokens through the admin route gate); and a set made only of
     generic OIDC scopes such as ``openid``. These are the refusals ``validate_reader_configuration`` made in 3.x.
     """
     if isinstance(admin_scopes, str | bytes):
@@ -213,11 +198,12 @@ def _admin_scopes_problem(*, admin_scopes: Iterable[object]) -> str | None:
 
 
 def validate_admin_scopes(*, admin_scopes: Iterable[str]) -> None:
-    """Fail fast at startup when ``admin_scopes`` is misconfigured (it would otherwise silently admit nobody).
+    """Fail fast at startup when a service's admin route-gate scope set is misconfigured.
 
-    ``check_access`` and ``allowed_tenants`` apply the same rules on every call and never raise: an unusable set
-    admits nobody as administrator. Call this once when the service starts so a bad setting is found immediately.
-    An empty set is valid (no administrator).
+    The set is what a service passes as ``required_scopes`` to ``has_admin_scopes`` to gate its admin routes. A
+    set with an ``access/`` entry, or made only of generic scopes such as ``openid``, would let ordinary machine
+    tokens through the gate, so it is refused. Call this once when the service starts. An empty set is valid
+    (``has_admin_scopes`` then admits nobody).
 
     Raises:
         AdminScopesConfigurationError: when the set is not an iterable of scope strings, has a blank, padded or
@@ -229,41 +215,6 @@ def validate_admin_scopes(*, admin_scopes: Iterable[str]) -> None:
         raise AdminScopesConfigurationError("admin scopes must be an iterable of scope strings") from error
     if problem is not None:
         raise AdminScopesConfigurationError(problem)
-
-
-_logged_admin_scope_problems: set[str] = set()
-
-
-def _log_unusable_admin_scopes_once(*, problem: str) -> None:
-    """Warn once per process per problem that the admin scopes are unusable and nobody is an administrator.
-
-    ``problem`` comes from a fixed set of messages that never contain a scope value, so it is safe to log and the
-    set stays small. Without this a consumer that skips ``validate_admin_scopes`` gets no administrators silently.
-    """
-    if problem not in _logged_admin_scope_problems:
-        _logged_admin_scope_problems.add(problem)
-        logger.warning("Failed closed: admin scopes are unusable, so no caller is an administrator: %s", problem)
-
-
-def _is_administrator(*, held: tuple[str, ...], admin_scopes: Iterable[object]) -> bool:
-    """True when ``admin_scopes`` is a usable, non-empty list and every entry is held exactly (``has_admin_scopes``).
-
-    An empty list, or one that ``validate_admin_scopes`` would refuse (a blank, padded or non-string entry, an
-    ``access/`` entry, or only generic scopes), admits nobody; so does a bare ``str`` or ``bytes`` (it would be read
-    as one-character scopes) or anything that is not an iterable of scopes.
-    """
-    try:
-        required = admin_scopes if isinstance(admin_scopes, str | bytes) else tuple(admin_scopes)
-        if problem := _admin_scopes_problem(admin_scopes=required):
-            _log_unusable_admin_scopes_once(problem=problem)
-            return False
-        if not required:
-            return False
-        names = tuple(entry for entry in required if isinstance(entry, str))
-        return has_admin_scopes(scopes=held, required_scopes=names)
-    except Exception as error:  # noqa: BLE001 - never raise on caller input; unusable admin scopes admit nobody
-        _log_failed_closed(what="admin scopes", error=error)
-        return False
 
 
 def _is_clean_name(*, value: object) -> bool:
@@ -314,9 +265,7 @@ def _resource_denial(*, held: tuple[str, ...], resource: object, action: AccessA
     return None
 
 
-def _selection(
-    *, held: tuple[str, ...], action: AccessAction, clients: ClientSlugResolver, allow_all_tenants: object
-) -> TenantSelection:
+def _selection(*, held: tuple[str, ...], action: AccessAction, clients: ClientSlugResolver) -> TenantSelection:
     """The tenants the held tenant scopes select for ``action``."""
     slugs = {
         selector[0]
@@ -324,7 +273,7 @@ def _selection(
         if (selector := tenant_selector_from_access_scope(scope=scope)) is not None
         and selector[1] in (ANY_ACTION, action)
     }
-    if WILDCARD_SLUG in slugs and allow_all_tenants is True and clients.all_keys:
+    if WILDCARD_SLUG in slugs and clients.all_keys:
         return TenantSelection(all_tenants=True, keys=clients.all_keys)
     return TenantSelection(
         all_tenants=False,
@@ -342,8 +291,6 @@ def check_access(
     resource: str,
     action: AccessAction | str,
     clients: ClientSlugResolver,
-    allow_all_tenants: bool,
-    admin_scopes: Sequence[str] = (),
 ) -> AccessDecision:
     """Whether the caller holding ``scopes`` may do ``action`` on ``resource`` for the client key ``tenant``.
 
@@ -355,20 +302,10 @@ def check_access(
         action: an ``AccessAction`` or the string ``read`` or ``write``, exactly (case-sensitive, no trimming). Any
             other value, including ``*`` and ``delete``, denies ``MISSING_SCOPE``, even for an administrator.
         clients: resolves ``access/<slug>`` scopes to client keys.
-        allow_all_tenants: required, no default. Whether ``access/*.*`` (and its ``.read`` and ``.write`` forms)
-            selects every client. Only the value ``True`` enables it; pass ``False`` to ignore the wildcard.
-        admin_scopes: the dedicated administrator scope set, default empty (no administrator). When it is
-            non-empty, has no blank, padded or non-string entry, and every entry is held exactly (no wildcard
-            and no ``system/`` alias, see ``has_admin_scopes``), the caller is an administrator and is allowed
-            for any resource, action and non-blank tenant. An administrator is NOT checked against
-            ``clients.all_keys``, as the 3.5.0 administrator tier was unrestricted: a mistyped tenant key is
-            allowed for an administrator, for writes as well as reads. A consumer with a write route must
-            validate the tenant itself (for example against ``clients.all_keys``); the library does not. An empty or unusable list admits nobody as administrator and the
-            ordinary rules continue.
 
     Raises ``TypeError`` only for a bare ``str`` or ``bytes`` as ``scopes``. Any other input that is not usable
     denies: ``MISSING_SCOPE`` for a bad resource, action or scope list, ``UNKNOWN_TENANT`` for a bad tenant or
-    resolver. A failing resolver, scope iterator or admin list is logged by exception type name only. The rules
+    resolver. A failing resolver or scope iterator is logged by exception type name only. The rules
     are in the module docstring.
     """
     held = _held_scopes(scopes=scopes)
@@ -376,16 +313,12 @@ def check_access(
         return AccessDecision.deny(reason=AccessDenialReason.PATIENT_SCOPE)
     if (closed_action := _closed_action(action=action)) is None:
         return AccessDecision.deny(reason=AccessDenialReason.MISSING_SCOPE)
-    if _is_administrator(held=held, admin_scopes=admin_scopes):
-        if isinstance(tenant, str) and tenant.strip():
-            return AccessDecision.allow()
-        return AccessDecision.deny(reason=AccessDenialReason.UNKNOWN_TENANT)
     if (reason := _resource_denial(held=held, resource=resource, action=closed_action)) is not None:
         return AccessDecision.deny(reason=reason)
     try:
         if not isinstance(tenant, str) or tenant not in clients.all_keys:
             return AccessDecision.deny(reason=AccessDenialReason.UNKNOWN_TENANT)
-        selection = _selection(held=held, action=closed_action, clients=clients, allow_all_tenants=allow_all_tenants)
+        selection = _selection(held=held, action=closed_action, clients=clients)
     except Exception as error:  # noqa: BLE001 - never raise on caller input; an unusable resolver knows no tenant
         _log_failed_closed(what="client resolver", error=error)
         return AccessDecision.deny(reason=AccessDenialReason.UNKNOWN_TENANT)
@@ -400,35 +333,29 @@ def allowed_tenants(
     resource: str,
     action: AccessAction | str,
     clients: ClientSlugResolver,
-    allow_all_tenants: bool,
-    admin_scopes: Sequence[str] = (),
 ) -> TenantSelection:
     """The tenants the caller holding ``scopes`` may use for ``action`` on ``resource``.
 
-    The result is one of four shapes (see ``TenantSelection``): an administrator (``admin_scopes`` all held
-    exactly) gives ``unrestricted=True`` with ``all_tenants=True`` and ``keys=clients.all_keys``; the wildcard
-    grant gives ``all_tenants=True`` and ``keys=clients.all_keys``; named tenants give ``all_tenants=False`` and
-    exactly those keys; a denial gives ``all_tenants=False`` and no keys. ``keys`` never stands empty for "all".
+    The result is one of three shapes (see ``TenantSelection``): the wildcard grant gives ``all_tenants=True`` and
+    ``keys=clients.all_keys``; named tenants give ``all_tenants=False`` and exactly those keys; a denial gives
+    ``all_tenants=False`` and no keys. ``keys`` never stands empty for "all". There is no administrator shape:
+    ``admin/`` scopes have no effect here.
 
-    ``check_access(...).allowed`` is true exactly when the tenant is in ``keys``, for every tenant in
-    ``clients.all_keys``. An administrator is also allowed by ``check_access`` for a tenant outside
-    ``clients.all_keys`` (by design, see ``check_access``), and ``unrestricted`` means to apply no filter at all,
-    including to records that carry no tenant tag. Use this to build a query filter instead of calling
-    ``check_access`` per tenant. A consumer that filters must still scope to its own clients.
+    ``check_access(...).allowed`` is true exactly when the tenant is in ``keys``, for every tenant (a tenant
+    outside ``clients.all_keys`` is denied by ``check_access`` and is in no selection). Use this to build a query
+    filter instead of calling ``check_access`` per tenant. A consumer that filters must still scope to its own
+    clients.
 
     Raises ``TypeError`` only for a bare ``str`` or ``bytes`` as ``scopes``; a denied caller, other bad input or an
-    unusable resolver gives an empty selection. ``allow_all_tenants`` is required, with no default.
+    unusable resolver gives an empty selection.
     """
     held = _held_scopes(scopes=scopes)
     if has_patient_scope(scopes=held) or (closed_action := _closed_action(action=action)) is None:
         return _NO_TENANTS
-    is_administrator = _is_administrator(held=held, admin_scopes=admin_scopes)
-    if not is_administrator and _resource_denial(held=held, resource=resource, action=closed_action) is not None:
+    if _resource_denial(held=held, resource=resource, action=closed_action) is not None:
         return _NO_TENANTS
     try:
-        if is_administrator:
-            return TenantSelection(all_tenants=True, keys=clients.all_keys, unrestricted=True)
-        return _selection(held=held, action=closed_action, clients=clients, allow_all_tenants=allow_all_tenants)
+        return _selection(held=held, action=closed_action, clients=clients)
     except Exception as error:  # noqa: BLE001 - never raise on caller input; an unusable resolver selects nothing
         _log_failed_closed(what="client resolver", error=error)
         return _NO_TENANTS
