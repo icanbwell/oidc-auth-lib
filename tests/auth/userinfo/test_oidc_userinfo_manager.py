@@ -216,7 +216,6 @@ class TestBuildScopes:
             resource="chat",
             action="read",
             clients=ClientSlugResolver.from_client_keys(clients={"Alpha": "synthetic-key"}),
-            allow_all_tenants=False,
         )
 
         assert has_patient_scope(scopes=scopes)
@@ -343,7 +342,6 @@ class TestBuildScopesEdgeCases:
             resource="chat",
             action="read",
             clients=clients,
-            allow_all_tenants=False,
         )
 
         assert hidden in scopes
@@ -432,7 +430,6 @@ class TestBuildScopesEdgeCases:
             resource="chat",
             action="read",
             clients=ClientSlugResolver.from_client_keys(clients={"Alpha": "synthetic-key-alpha"}),
-            allow_all_tenants=False,
         )
 
         assert decision.allowed is False
@@ -447,7 +444,6 @@ class TestBuildScopesEdgeCases:
             resource="chat",
             action="read",
             clients=ClientSlugResolver(),
-            allow_all_tenants=False,
         )
 
         assert decision.reason is AccessDenialReason.PATIENT_SCOPE
@@ -477,7 +473,6 @@ class TestOneClaimParser:
             resource="chat",
             action="read",
             clients=ClientSlugResolver.from_client_keys(clients={"Alpha": "synthetic-key"}),
-            allow_all_tenants=False,
         )
 
         assert scopes == ["Support user/chat.read", "Ops access/alpha.*"]

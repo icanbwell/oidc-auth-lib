@@ -14,16 +14,16 @@ from oidcauthlib.authorization.client_keys import (
 from oidcauthlib.authorization.client_slugs import ClientSlugResolver
 
 KEYS = ("synthetic-key-alpha", "synthetic-key-beta", "synthetic-key-dup-1", "synthetic-key-dup-2")
-NAMES = ("SyntheticAlpha", "SyntheticBeta", "SyntheticDup", "syntheticdup")
+NAMES = ("SyntheticAlpha", "SyntheticBeta", "SyntheticDup", "SyntheticDup ")
 HOLDERS = ("synthetic-subject-1", "synthetic.person@example.invalid")
 SENSITIVE = (*KEYS, *NAMES, *HOLDERS)
 RAW_MAPPING = ",".join(f"{name}={key}" for name, key in zip(NAMES, KEYS, strict=True))
 POOL = [
     "user/chat.read",
     "user/*.*",
-    "access/syntheticalpha.*",
+    "access/SyntheticAlpha.*",
     "access/*.*",
-    "access/syntheticdup.*",
+    "access/SyntheticDup.*",
     "access/unknown.*",
     "patient/*.read",
     "system/*.*",
@@ -31,9 +31,9 @@ POOL = [
 ]
 
 
-# The ambiguity warning names the slug (the lowercased client name) by design, so the lowercase
+# The ambiguity warning names the slug (the stripped client name) by design, so that
 # name is not sensitive in log output; every key, every other spelling of a name and every holder is.
-LOG_SENSITIVE = tuple(value for value in SENSITIVE if value != "syntheticdup")
+LOG_SENSITIVE = tuple(value for value in SENSITIVE if value != "SyntheticDup")
 
 
 def _assert_clean(text: str, *, sensitive: tuple[str, ...] = SENSITIVE) -> None:
@@ -52,10 +52,7 @@ def test_building_the_resolver_logs_no_key_or_name(caplog: pytest.LogCaptureFixt
     _assert_log_clean(caplog.text)
 
 
-@pytest.mark.parametrize("allow_all_tenants", [False, True], ids=["wildcard-off", "wildcard-on"])
-def test_no_decision_logs_a_key_a_name_or_a_scope_holder(
-    allow_all_tenants: bool, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_no_decision_logs_a_key_a_name_or_a_scope_holder(caplog: pytest.LogCaptureFixture) -> None:
     clients = ClientSlugResolver.from_client_keys(clients=dict(zip(NAMES, KEYS, strict=True)))
     with caplog.at_level(logging.DEBUG):
         for size in range(4):
@@ -68,7 +65,6 @@ def test_no_decision_logs_a_key_a_name_or_a_scope_holder(
                         resource="chat",
                         action="read",
                         clients=clients,
-                        allow_all_tenants=allow_all_tenants,
                     )
                     _assert_clean(repr(decision))
                 selection = allowed_tenants(
@@ -76,11 +72,45 @@ def test_no_decision_logs_a_key_a_name_or_a_scope_holder(
                     resource="chat",
                     action="read",
                     clients=clients,
-                    allow_all_tenants=allow_all_tenants,
                 )
                 _assert_clean(repr(selection))
 
     _assert_log_clean(caplog.text)
+
+
+class _FailingResolver:
+    """A resolver that raises with sensitive text in the message; neither the log nor a result may carry it."""
+
+    @property
+    def all_keys(self) -> frozenset[str]:
+        raise RuntimeError(" ".join(SENSITIVE))
+
+
+def test_a_resolver_failure_logs_and_returns_the_exception_type_only(caplog: pytest.LogCaptureFixture) -> None:
+    scopes = ["user/*.*", "access/*.*", *HOLDERS]
+    with caplog.at_level(logging.DEBUG):
+        decision = check_access(
+            scopes=scopes,
+            tenant=KEYS[0],
+            resource="chat",
+            action="read",
+            clients=_FailingResolver(),  # type: ignore[arg-type]  # deliberately off-type input
+        )
+        selection = allowed_tenants(
+            scopes=scopes,
+            resource="chat",
+            action="read",
+            clients=_FailingResolver(),  # type: ignore[arg-type]  # deliberately off-type input
+        )
+
+    assert decision.reason is not None and decision.reason.value == "resolver_error"
+    assert selection.reason is not None and selection.reason.value == "resolver_error"
+    _assert_clean(repr(decision))
+    _assert_clean(repr(selection))
+    assert [record.getMessage() for record in caplog.records] == [
+        "Failed closed: the client resolver raised RuntimeError"
+    ] * 2
+    _assert_clean(caplog.text)
 
 
 @pytest.mark.parametrize(
@@ -97,14 +127,14 @@ def test_the_lenient_parser_logs_no_key_or_name(raw: str, caplog: pytest.LogCapt
     "raw",
     [
         "SyntheticAlpha=synthetic-key-alpha,SyntheticAlpha=synthetic-key-beta",
-        "SyntheticAlpha=synthetic-key-alpha,syntheticalpha=synthetic-key-beta",
+        "SyntheticAlpha=synthetic-key-alpha,SyntheticAlpha =synthetic-key-beta",
         "SyntheticAlpha synthetic-key-alpha",
         "SyntheticAlpha=",
         '{"SyntheticAlpha": 12, "SyntheticBeta": "synthetic-key-beta"}',
         '{"SyntheticAlpha": "synthetic-key-alpha", "SyntheticAlpha": "synthetic-key-beta"}',
         '{"SyntheticAlpha": "synthetic-key-alpha"',
     ],
-    ids=["repeat", "case-repeat", "no-equals", "blank-key", "non-string-value", "json-repeat", "bad-json"],
+    ids=["repeat", "strip-repeat", "no-equals", "blank-key", "non-string-value", "json-repeat", "bad-json"],
 )
 def test_the_strict_parser_error_never_contains_a_key_or_name(raw: str) -> None:
     with pytest.raises(ClientKeysFormatError) as raised:
