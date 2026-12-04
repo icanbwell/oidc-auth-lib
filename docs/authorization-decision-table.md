@@ -47,6 +47,11 @@ tenants give `all_tenants=False` and exactly their keys, and a denial gives `all
 `resolver_error` (an empty selection with `reason=None` is a denial too, never an allow; only `all_tenants` or a key
 selects a tenant, and the object is falsy when it holds none). For every combination, the tenant is in the selection exactly when `check_access` allows it.
 
+`resolver_error` means the library's own client resolver failed, not that the caller lacks access. It is still a
+denial (fail closed), but a consumer should surface it as a server fault (5xx plus an alert and a metric), never as
+403 or 404, so a broken resolver does not hide among ordinary access denials. It does not depend on the tenant or on
+the caller's tenant scopes, so it is not an oracle about them, and no reason name or text is ever returned to a client.
+
 ## (b) The matrix
 
 Dimensions of the combination matrix:

@@ -127,6 +127,7 @@ selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clien
   one `logging` warning without values.
 - **Denial reasons are metric labels, never response text.** `UNKNOWN_TENANT` and `TENANT_NOT_SELECTED` together reveal whether a
   tenant exists, so do not return them in a response body. `RESOLVER_ERROR` is an infrastructure fault: alert on it. Branch on `AccessDenialReason` with a default case; members may be added.
+- **Handling `RESOLVER_ERROR`.** It means the library's own client resolver failed, not that the caller lacks access. The library still denies (fail closed), but a consumer should surface it as a server fault (5xx plus an alert and a metric labelled by reason), never as 403 or 404, so a broken resolver does not hide among ordinary access denials. It does not depend on the tenant or on the caller's tenant scopes (every tenant fails the same way), so it is not an oracle about them. As for the other reasons, never return the reason name or text to a client.
 - **Client-key mapping and eligibility** are unchanged: `parse_client_keys_lenient` / `parse_client_keys_strict`, and
   `ClientSlugResolver.from_client_keys(..., is_eligible=...)`. `scopes_satisfy` (every required scope covered, optional deny
   prefixes such as `patient/`) is also exported.
