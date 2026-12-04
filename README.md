@@ -110,7 +110,7 @@ selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clien
   OIDC scopes such as `openid`, because every machine token carries `access/*.*` and every token carries `openid`).
   An administrator who must also read or write tenant data needs the ordinary `user/` and `access/` scopes like anyone else.
 - **`allowed_tenants`** returns a `TenantSelection` with one of three shapes. Wildcard grant: `all_tenants=True`,
-  `keys=clients.all_keys`. Named tenants: `all_tenants=False` and exactly those `keys`. Denied: `all_tenants=False` and no keys.
+  `keys=clients.all_keys`. Named tenants: `all_tenants=False` and exactly those `keys`. Denied: `all_tenants=False` and no keys (`reason` is `RESOLVER_ERROR` when the resolver raised, otherwise `None`: an empty selection is a denial whichever `reason` it has, and a `TenantSelection` is always truthy, so test `all_tenants` or `keys`, never the object itself).
   `keys` never stands empty for "all", so a denial cannot be read as all tenants. `TenantSelection.unrestricted` was removed in 4.0.2 (it
   marked the administrator, who no longer exists). For every tenant, `check_access(...).allowed` equals membership in `keys` (an exhaustive agreement
   test over the full combination matrix and several resolvers, not a randomized property test). `keys` is kept out of `repr`.
@@ -142,7 +142,7 @@ because no consumer had adopted 4.0.x in production; a service that already pinn
 | `allowed_tenants(..., allow_all_tenants=..., admin_scopes=...)` | `allowed_tenants(scopes, resource, action, clients)` |
 | `admin_scopes` made a holder an administrator, allowed for any resource and tenant | removed. `admin/` scopes gate admin routes only: use `has_admin_scopes` on the route and `validate_admin_scopes` at startup |
 | `allow_all_tenants=False` made `access/*.*` select nothing (machine tokens stayed tenant-less) | removed. `access/*.*`, `.read` and `.write` always select every eligible client for the suffix's action(s), as in fhir-server. A service whose machine tokens carry `access/*.*` plus a covering `user/` scope now allows them for every known tenant |
-| `TenantSelection(all_tenants, keys, unrestricted)` | `TenantSelection(all_tenants, keys)`; there is no administrator shape and no "apply no filter" shape |
+| `TenantSelection(all_tenants, keys, unrestricted)` | `TenantSelection(all_tenants, keys, reason)` (`reason` is new in 4.0.2, see "Failure behaviour"); there is no administrator shape and no "apply no filter" shape |
 | `AccessDenialReason` (four members) | the same four (`PATIENT_SCOPE`, `UNKNOWN_TENANT`, `TENANT_NOT_SELECTED`, `MISSING_SCOPE`; none was removed) plus the additive `RESOLVER_ERROR` (see "Failure behaviour"). `TenantSelection` gains the optional field `reason` (`None` except `RESOLVER_ERROR`) |
 | `validate_admin_scopes`, `AdminScopesConfigurationError`, `has_admin_scopes` | kept; they now describe a route gate, not an administrator. The refusal of an admin set with an `access/` entry or only generic scopes is kept |
 

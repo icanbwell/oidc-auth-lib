@@ -154,3 +154,9 @@ def test_access_action_is_a_closed_string_enum_of_read_and_write() -> None:
 def test_a_tenant_selection_with_a_reason_must_be_an_empty_denial(all_tenants: bool, keys: frozenset[str]) -> None:
     with pytest.raises(ValueError):
         TenantSelection(all_tenants=all_tenants, keys=keys, reason=AccessDenialReason.RESOLVER_ERROR)
+
+
+@pytest.mark.parametrize("reason", ["resolver_error", 1, object()])
+def test_a_tenant_selection_reason_must_be_a_denial_reason_or_none(reason: object) -> None:
+    with pytest.raises(TypeError):
+        TenantSelection(all_tenants=False, reason=reason)  # type: ignore[arg-type]  # deliberately off-type input

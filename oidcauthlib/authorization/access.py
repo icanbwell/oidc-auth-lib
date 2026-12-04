@@ -129,6 +129,9 @@ class TenantSelection:
     reason: AccessDenialReason | None = None
 
     def __post_init__(self) -> None:
+        if self.reason is not None and not isinstance(self.reason, AccessDenialReason):
+            # A bare string would pass a truthiness check yet never equal the enum member a consumer compares with.
+            raise TypeError("reason must be an AccessDenialReason or None")
         if self.reason is not None and (self.all_tenants or self.keys):
             raise ValueError("a selection with a reason is a denial and holds no tenant")
         if isinstance(self.keys, str | bytes):

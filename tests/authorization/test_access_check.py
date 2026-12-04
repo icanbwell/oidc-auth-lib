@@ -688,3 +688,43 @@ def test_an_access_action_member_is_accepted_like_its_string(action: AccessActio
     as_string = check_access(scopes=held, tenant="key-alpha", resource="chat", action=action.value, clients=_resolver())
 
     assert as_member == as_string == AccessDecision.allow()
+
+
+class _KeysForRaisingResolver:
+    """A resolver whose key list works but whose slug lookup raises, so only the selection step fails."""
+
+    all_keys = frozenset({"synthetic-key-alpha"})
+
+    def keys_for(self, *, slug: str) -> frozenset[str]:
+        raise RuntimeError("synthetic-secret")
+
+
+@pytest.mark.parametrize(
+    ("tenant", "decision_reason"),
+    [
+        ("synthetic-key-alpha", AccessDenialReason.RESOLVER_ERROR),
+        # an unknown tenant is denied before any slug lookup, so check_access never reaches the failing step
+        ("synthetic-key-unknown", AccessDenialReason.UNKNOWN_TENANT),
+    ],
+)
+def test_a_failure_in_the_slug_lookup_alone_denies_and_never_allows(
+    tenant: str, decision_reason: AccessDenialReason
+) -> None:
+    scopes = ["user/*.*", "access/synthetic-slug.*"]
+
+    decision = check_access(
+        scopes=scopes,
+        tenant=tenant,
+        resource="chat",
+        action="read",
+        clients=_KeysForRaisingResolver(),  # type: ignore[arg-type]  # deliberately off-type input
+    )
+    selection = allowed_tenants(
+        scopes=scopes,
+        resource="chat",
+        action="read",
+        clients=_KeysForRaisingResolver(),  # type: ignore[arg-type]  # deliberately off-type input
+    )
+
+    assert decision == AccessDecision(allowed=False, reason=decision_reason)
+    assert selection == TenantSelection(all_tenants=False, keys=frozenset(), reason=AccessDenialReason.RESOLVER_ERROR)

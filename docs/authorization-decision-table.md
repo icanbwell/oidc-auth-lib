@@ -41,9 +41,11 @@ Tenant selection (step 5), per action, as in fhir-server's `getAccessCodesFromSc
 
 There is no administrator step and no switch for the wildcard. `admin/` scopes have no effect on either function
 (section d). `allowed_tenants(scopes, resource, action, clients)` returns the same selection as a
-`TenantSelection(all_tenants, keys)`: the wildcard gives `all_tenants=True` and `keys=clients.all_keys`, named
-tenants give `all_tenants=False` and exactly their keys, and a denial gives `all_tenants=False` and no keys. For every
-combination, the tenant is in the selection exactly when `check_access` allows it.
+`TenantSelection(all_tenants, keys, reason)`: the wildcard gives `all_tenants=True` and `keys=clients.all_keys`, named
+tenants give `all_tenants=False` and exactly their keys, and a denial gives `all_tenants=False` and no keys. `reason` is
+`None` except for a resolver that raises or is not a resolver: then the selection is an empty denial whose `reason` is
+`resolver_error` (an empty selection with `reason=None` is a denial too, never an allow; only `all_tenants` or a key
+selects a tenant). For every combination, the tenant is in the selection exactly when `check_access` allows it.
 
 ## (b) The matrix
 
