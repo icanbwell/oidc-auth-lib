@@ -136,6 +136,15 @@ cases, and the parity test lists the differences it still finds (a and g above) 
 - **`AccessDenialReason` keeps its four members** (`PATIENT_SCOPE`, `UNKNOWN_TENANT`, `TENANT_NOT_SELECTED`, `MISSING_SCOPE`) **and gains one, additively: `RESOLVER_ERROR`** (review of PR #86, rule 07, owner decision 2026-12-03): a client resolver that raises is an infrastructure fault, so `check_access` returns `RESOLVER_ERROR` instead of `UNKNOWN_TENANT` and `allowed_tenants` returns an empty `TenantSelection` whose new optional field `reason` is `RESOLVER_ERROR` (`None` in every other case). Still a denial, never raises, logged by exception type name only. No member was admin-specific, and each
   old one can still occur, so no reason was removed and the metric labels stay stable. What changed is when they occur: an administrator is now denied
   like anyone else, and the wildcard no longer yields `TENANT_NOT_SELECTED` for a known tenant.
+- **Unreadable scope input maps to `MISSING_SCOPE` (trade-off, review of PR #86, rule 07).** `_held_scopes` catches an exception raised while
+  iterating `scopes` and treats the caller as holding none, so `check_access` returns `MISSING_SCOPE` and `allowed_tenants` an empty selection. This
+  fails closed but, unlike a failing resolver (`RESOLVER_ERROR`), loses the cause in the decision; the cause is logged by exception type name only.
+  Accepted for 4.0.x: the input is caller-built (merged token and userinfo scopes), so a raising iterator is a caller bug, and a new reason member
+  would change the metric labels and the decision table in a patch re-cut. A distinct reason for unreadable scope input stays a follow-up (additive).
+- **Admin route-gate names kept for 4.0.x (review of PR #86, rule 09).** `validate_admin_scopes(*, admin_scopes)` and `AdminScopesConfigurationError`
+  keep the retired administrator-tier vocabulary for what is now an admin route-gate scope set. Kept because renaming a public symbol breaks the
+  consumers that already import it and 4.0.2 is not a major; rename them (for example to a route-gate name, with the old names as aliases for one
+  release) in the next major.
 - **Public API removed in 4.0.2:** `admin_scopes` and `allow_all_tenants` parameters (a call that passes either raises `TypeError`),
   `TenantSelection.unrestricted`. Everything else is kept. Contract tests pin the new shapes.
 - **Consequences.** (1) Services that relied on `admin_scopes` for data access must grant those admins `user/` and `access/` scopes; the holder

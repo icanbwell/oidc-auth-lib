@@ -25,7 +25,8 @@ from oidcauthlib.authorization.actions import ANY_ACTION, AccessAction
 logger = logging.getLogger(__name__)
 
 ACCESS_SCOPE_PREFIX = "access/"
-# The suffixes ``slug_from_access_scope`` accepts. ``.write`` is read only by ``tenant_selector_from_access_scope``.
+# The suffixes ``slug_from_access_scope`` accepts. ``.write`` is read only by ``tenant_selector_from_access_scope``,
+# which is the one reader of the ``access/`` grammar; ``slug_from_access_scope`` wraps it.
 ACCESS_SCOPE_SUFFIXES = (".*", ".read")
 # ``access/*.*``, ``access/*.read`` and ``access/*.write``: every eligible client, as in fhir-server (no opt-out).
 WILDCARD_SLUG = "*"
@@ -61,13 +62,11 @@ def slug_from_access_scope(*, scope: str) -> str | None:
     Args:
         scope: any scope string.
     """
-    if not scope.startswith(ACCESS_SCOPE_PREFIX):
+    selector = tenant_selector_from_access_scope(scope=scope)
+    if selector is None:
         return None
-    body = scope[len(ACCESS_SCOPE_PREFIX) :]
-    for suffix in ACCESS_SCOPE_SUFFIXES:
-        if body.endswith(suffix):
-            return _normalized_clean_slug(raw=body[: -len(suffix)])
-    return None
+    slug, action = selector
+    return slug if action in (ANY_ACTION, AccessAction.READ) else None
 
 
 def _normalized_clean_slug(*, raw: str) -> str | None:
