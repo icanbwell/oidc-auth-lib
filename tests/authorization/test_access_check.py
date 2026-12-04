@@ -177,6 +177,28 @@ def test_an_ambiguous_slug_selects_neither_client() -> None:
     assert [result.allowed for result in results] == [False, False, False]
 
 
+@pytest.mark.parametrize("action", ["read", "write"])
+def test_a_wildcard_grant_still_selects_the_clients_whose_slug_is_ambiguous(action: str) -> None:
+    clients = ClientSlugResolver.from_client_keys(clients={"Dup": "key-1", "dup": "key-2", "Solo": "key-3"})
+
+    results = {
+        key: check_access(
+            scopes=["user/*.*", "access/*.*"], tenant=key, resource="chat", action=action, clients=clients
+        )
+        for key in ("key-1", "key-2", "key-3", "key-ghost")
+    }
+    selection = allowed_tenants(scopes=["user/*.*", "access/*.*"], resource="chat", action=action, clients=clients)
+
+    assert {key: result.allowed for key, result in results.items()} == {
+        "key-1": True,
+        "key-2": True,
+        "key-3": True,
+        "key-ghost": False,
+    }
+    assert selection.all_tenants is True
+    assert selection.keys == frozenset({"key-1", "key-2", "key-3"})
+
+
 @pytest.mark.parametrize("slug", ["alpha​", "аlpha", "alphа", "al pha", " alpha", "alpha "], ids=repr)
 def test_a_look_alike_slug_never_selects_a_tenant(slug: str) -> None:
     decision = check_access(

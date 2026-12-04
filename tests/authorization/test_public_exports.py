@@ -11,9 +11,11 @@ PUBLIC_NAMES = {
     "oidcauthlib.authorization.access": [
         "AccessDecision",
         "AccessDenialReason",
+        "AdminScopesConfigurationError",
         "TenantSelection",
         "allowed_tenants",
         "check_access",
+        "validate_admin_scopes",
     ],
     "oidcauthlib.authorization.actions": ["AccessAction", "ANY_ACTION"],
     "oidcauthlib.authorization.claims": ["scopes_from_claims"],

@@ -13,11 +13,16 @@ from oidcauthlib.authorization.access import (
     TenantSelection,
     allowed_tenants,
     check_access,
+    validate_admin_scopes,
 )
 from oidcauthlib.authorization.actions import AccessAction
 from oidcauthlib.authorization.claims import scopes_from_claims
 from oidcauthlib.authorization.client_keys import parse_client_keys_lenient, parse_client_keys_strict
-from oidcauthlib.authorization.client_slugs import ClientSlugResolver, slug_from_access_scope
+from oidcauthlib.authorization.client_slugs import (
+    ClientSlugResolver,
+    slug_from_access_scope,
+    tenant_selector_from_access_scope,
+)
 from oidcauthlib.authorization.scopes import has_admin_scopes, has_patient_scope, scopes_satisfy
 from oidcauthlib.authorization.client_slugs import ACCESS_SCOPE_SUFFIXES
 
@@ -32,6 +37,8 @@ from oidcauthlib.authorization.client_slugs import ACCESS_SCOPE_SUFFIXES
         (scopes_satisfy, ["held_scopes", "required_scopes", "deny_scope_prefixes"]),
         (has_patient_scope, ["scopes"]),
         (slug_from_access_scope, ["scope"]),
+        (tenant_selector_from_access_scope, ["scope"]),
+        (validate_admin_scopes, ["admin_scopes"]),
         (parse_client_keys_lenient, ["raw"]),
         (parse_client_keys_strict, ["raw"]),
     ],

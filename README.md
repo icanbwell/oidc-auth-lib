@@ -211,6 +211,12 @@ now costs nothing in the field and is cheaper than a later major release.
 2. **Machine tokens.** Service and client-credentials tokens carry `access/*.*`. In 4.0.2 the wildcard always selects every client, so a machine token
    holding `access/*.*` plus a covering `user/` scope (`user/*.*`, `user/<resource>.write`) is allowed for every known tenant (as in fhir-server).
    This reverses the 4.0.0/4.0.1 `allow_all_tenants=False` setup that kept those tokens tenant-less. Review which machine tokens hold which `user/` scopes before adopting.
+   Each consumer must, before adopting 4.0.2: (a) list every token that holds `access/*.*`, `access/*.read` or `access/*.write` together with
+   `user/*.*`, `user/*.write` or `user/<resource>.write`, and regrant a token that serves one tenant `access/<slug>.*` instead of the wildcard; (b) build the
+   `ClientSlugResolver` with `is_eligible` so `clients.all_keys` (what the wildcard selects) holds only the tenants that service may serve, since the
+   wildcard selects exactly that set; (c) for a query filter use `allowed_tenants(...).keys` and still scope to the service's own clients;
+   (d) keep its own ownership checks on write routes (a tenant scope is not a patient-ownership check); (e) never gate an admin route with
+   `check_access`, use `has_admin_scopes`.
 3. **Claim-parsing narrowing.** Space-only parsing fails closed: an identity provider that separates scopes with commas or tabs loses those
    scopes. Check each issuer's claim format before adopting.
 4. **`scopes_satisfy` widens `has_admin_scopes`.** `has_admin_scopes` is kept; a consumer that swaps it for `scopes_satisfy` accepts `user/*.*` (and `system/*.*`) for a concrete
