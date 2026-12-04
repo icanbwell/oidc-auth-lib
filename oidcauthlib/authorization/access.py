@@ -120,7 +120,7 @@ class TenantSelection:
     ``reason`` is ``AccessDenialReason.RESOLVER_ERROR`` when the resolver raised (so an alert can tell a broken
     resolver from a caller with no tenants), and ``None`` in every other case, including the other denials.
 
-    So a denial (``all_tenants=False`` and no keys) can never be read as all tenants. ``keys`` holds client keys,
+    So a denial (``all_tenants=False`` and no keys) can never be read as all tenants, and it is falsy. ``keys`` holds client keys,
     which identify tenants, so it stays out of ``repr``.
     """
 
@@ -140,6 +140,10 @@ class TenantSelection:
         if not isinstance(self.keys, frozenset):
             # A mutable set would let a caller widen the selection after it was made.
             object.__setattr__(self, "keys", frozenset(self.keys))
+
+    def __bool__(self) -> bool:
+        """True when the selection holds any tenant, so ``if selection:`` is false for every denial."""
+        return self.all_tenants or bool(self.keys)
 
 
 _NO_TENANTS = TenantSelection(all_tenants=False, keys=frozenset())
@@ -318,8 +322,8 @@ def check_access(
 
     Raises ``TypeError`` only for a bare ``str`` or ``bytes`` as ``scopes``. Any other input that is not usable
     denies: ``MISSING_SCOPE`` for a bad resource, action or scope list, ``UNKNOWN_TENANT`` for a bad tenant,
-    ``RESOLVER_ERROR`` for a resolver that raises or is not a resolver. A failing resolver or scope iterator is logged by exception type name only. The rules
-    are in the module docstring.
+    ``RESOLVER_ERROR`` for a resolver that raises or is not a resolver. A failing resolver or scope iterator is
+    logged by exception type name only. The rules are in the module docstring.
     """
     held = _held_scopes(scopes=scopes)
     if has_patient_scope(scopes=held):
@@ -332,7 +336,8 @@ def check_access(
         if not isinstance(tenant, str) or tenant not in clients.all_keys:
             return AccessDecision.deny(reason=AccessDenialReason.UNKNOWN_TENANT)
         selection = _selection(held=held, action=closed_action, clients=clients)
-    except Exception as error:  # noqa: BLE001 - never raise on caller input; a resolver that raises is reported as RESOLVER_ERROR
+    # Never raise on caller input: a resolver that raises is reported as RESOLVER_ERROR.
+    except Exception as error:  # noqa: BLE001
         _log_failed_closed(what="client resolver", error=error)
         return AccessDecision.deny(reason=AccessDenialReason.RESOLVER_ERROR)
     if selection.all_tenants or tenant in selection.keys:
@@ -369,6 +374,7 @@ def allowed_tenants(
         return _NO_TENANTS
     try:
         return _selection(held=held, action=closed_action, clients=clients)
-    except Exception as error:  # noqa: BLE001 - never raise on caller input; a resolver that raises selects nothing and is flagged RESOLVER_ERROR
+    # Never raise on caller input: a resolver that raises selects nothing and is flagged RESOLVER_ERROR.
+    except Exception as error:  # noqa: BLE001
         _log_failed_closed(what="client resolver", error=error)
         return _RESOLVER_ERROR

@@ -160,3 +160,16 @@ def test_a_tenant_selection_with_a_reason_must_be_an_empty_denial(all_tenants: b
 def test_a_tenant_selection_reason_must_be_a_denial_reason_or_none(reason: object) -> None:
     with pytest.raises(TypeError):
         TenantSelection(all_tenants=False, reason=reason)  # type: ignore[arg-type]  # deliberately off-type input
+
+
+@pytest.mark.parametrize(
+    ("selection", "truthy"),
+    [
+        (TenantSelection(all_tenants=True, keys=frozenset({"synthetic-key-alpha"})), True),
+        (TenantSelection(all_tenants=False, keys=frozenset({"synthetic-key-alpha"})), True),
+        (TenantSelection(all_tenants=False, keys=frozenset()), False),
+        (TenantSelection(all_tenants=False, keys=frozenset(), reason=AccessDenialReason.RESOLVER_ERROR), False),
+    ],
+)
+def test_a_tenant_selection_is_truthy_only_when_it_holds_a_tenant(selection: TenantSelection, truthy: bool) -> None:
+    assert bool(selection) is truthy

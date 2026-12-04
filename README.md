@@ -110,7 +110,7 @@ selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clien
   OIDC scopes such as `openid`, because every machine token carries `access/*.*` and every token carries `openid`).
   An administrator who must also read or write tenant data needs the ordinary `user/` and `access/` scopes like anyone else.
 - **`allowed_tenants`** returns a `TenantSelection` with one of three shapes. Wildcard grant: `all_tenants=True`,
-  `keys=clients.all_keys`. Named tenants: `all_tenants=False` and exactly those `keys`. Denied: `all_tenants=False` and no keys (`reason` is `RESOLVER_ERROR` when the resolver raised, otherwise `None`: an empty selection is a denial whichever `reason` it has, and a `TenantSelection` is always truthy, so test `all_tenants` or `keys`, never the object itself).
+  `keys=clients.all_keys`. Named tenants: `all_tenants=False` and exactly those `keys`. Denied: `all_tenants=False` and no keys (`reason` is `RESOLVER_ERROR` when the resolver raised, otherwise `None`: an empty selection is a denial whichever `reason` it has, and a `TenantSelection` is falsy exactly when it holds no tenant, so `if selection:` is false for every denial).
   `keys` never stands empty for "all", so a denial cannot be read as all tenants. `TenantSelection.unrestricted` was removed in 4.0.2 (it
   marked the administrator, who no longer exists). For every tenant, `check_access(...).allowed` equals membership in `keys` (an exhaustive agreement
   test over the full combination matrix and several resolvers, not a randomized property test). `keys` is kept out of `repr`.
