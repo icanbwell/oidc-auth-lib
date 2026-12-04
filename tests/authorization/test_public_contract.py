@@ -86,24 +86,26 @@ def test_functions_cannot_be_called_positionally(function: Callable[..., Any]) -
         (AccessDenialReason.UNKNOWN_TENANT, "unknown_tenant"),
         (AccessDenialReason.TENANT_NOT_SELECTED, "tenant_not_selected"),
         (AccessDenialReason.MISSING_SCOPE, "missing_scope"),
+        (AccessDenialReason.RESOLVER_ERROR, "resolver_error"),
     ],
 )
 def test_enum_values_are_stable_strings_services_may_store_or_use_as_labels(member: str, value: str) -> None:
     assert member == value
 
 
-def test_denial_reasons_are_exactly_the_documented_four_unchanged_since_4_0_0() -> None:
+def test_denial_reasons_are_the_four_of_4_0_0_plus_the_additive_resolver_error() -> None:
     assert {reason.value for reason in AccessDenialReason} == {
         "patient_scope",
         "unknown_tenant",
         "tenant_not_selected",
         "missing_scope",
+        "resolver_error",
     }
 
 
 @pytest.mark.parametrize(
     ("cls", "fields"),
-    [(AccessDecision, ["allowed", "reason"]), (TenantSelection, ["all_tenants", "keys"])],
+    [(AccessDecision, ["allowed", "reason"]), (TenantSelection, ["all_tenants", "keys", "reason"])],
 )
 def test_the_result_types_are_frozen_dataclasses_with_the_documented_fields(cls: type, fields: list[str]) -> None:
     assert [field.name for field in dataclasses.fields(cls)] == fields
@@ -146,3 +148,9 @@ def test_check_access_never_raises_on_hostile_input() -> None:
 def test_access_action_is_a_closed_string_enum_of_read_and_write() -> None:
     assert [(member.name, member.value) for member in AccessAction] == [("READ", "read"), ("WRITE", "write")]
     assert str(AccessAction.READ) == "read"
+
+
+@pytest.mark.parametrize(("all_tenants", "keys"), [(True, frozenset()), (False, frozenset({"synthetic-key-alpha"}))])
+def test_a_tenant_selection_with_a_reason_must_be_an_empty_denial(all_tenants: bool, keys: frozenset[str]) -> None:
+    with pytest.raises(ValueError):
+        TenantSelection(all_tenants=all_tenants, keys=keys, reason=AccessDenialReason.RESOLVER_ERROR)

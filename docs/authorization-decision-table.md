@@ -23,7 +23,7 @@ raises `TypeError`.
 | 1 | any held scope, or any whitespace- or comma-separated piece of one, starts with `patient/` (trimmed, case-insensitive) | `patient_scope` |
 | 2 | `action` is not exactly `read` or `write` (case-sensitive, no trimming; the action set is closed) | `missing_scope` |
 | 3 | no held `user/` or `system/` scope covers `user/<resource>.<action>` (`user` and `system` are interchangeable; `*` is allowed as resource and as action in the held scope) | `missing_scope` |
-| 4 | `tenant` is not exactly a client key in `clients.all_keys` (no trimming, no case folding; applies under a wildcard grant too) | `unknown_tenant` |
+| 4 | `tenant` is not exactly a client key in `clients.all_keys` (no trimming, no case folding; applies under a wildcard grant too). If the resolver raises or is not a resolver, the result is `resolver_error` instead (still a denial, logged by exception type only) | `unknown_tenant` (`resolver_error` for a failing resolver) |
 | 5 | no `access/` scope selects the tenant for this action (see below) | `tenant_not_selected` |
 | 6 | otherwise | allowed |
 

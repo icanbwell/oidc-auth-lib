@@ -66,7 +66,7 @@ Fail-closed rules:
 
 - A bare `str` or `bytes` passed as `scopes` raises `TypeError` (as in `scopes_satisfy`); every other bad input denies and
   never raises. Non-string held scopes are ignored (and counted in one warning).
-- `UNKNOWN_TENANT` and `TENANT_NOT_SELECTED` reveal whether a tenant exists: metric labels only, never response text.
+- `UNKNOWN_TENANT` and `TENANT_NOT_SELECTED` reveal whether a tenant exists: metric labels only, never response text. `RESOLVER_ERROR` (a resolver that raised) reveals nothing about a tenant; alert on it.
   Consumers branch on `AccessDenialReason` with a default case.
 
 ### 3.1 Covering a required scope (`scope_covers`)

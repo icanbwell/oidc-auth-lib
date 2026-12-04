@@ -27,6 +27,14 @@ def _decide(row: Row) -> AccessDecision:
     )
 
 
+class _FailingResolver:
+    """A duck-typed resolver whose lookups raise (an infrastructure fault), with a synthetic secret in the message."""
+
+    @property
+    def all_keys(self) -> frozenset[str]:
+        raise RuntimeError("synthetic-secret key-alpha")
+
+
 def _as_result(decision: AccessDecision) -> matrix.Result:
     return decision.allowed, None if decision.reason is None else decision.reason.value
 
@@ -139,3 +147,38 @@ def test_every_generated_region_of_the_document_exists() -> None:
     committed = matrix.DOC_PATH.read_text()
 
     assert all(f"<!-- generated:{name} -->" in committed for name in matrix.render_regions())
+
+
+@pytest.mark.parametrize("patient", PATIENT_DIM)
+def test_a_failing_resolver_denies_with_resolver_error_exactly_where_the_oracle_says(patient: str) -> None:
+    mismatches: list[tuple[Row, object, object]] = []
+    for row in matrix.all_rows():
+        if row.patient != patient:
+            continue
+        action = matrix.ACTION_DIM[row.action]
+        want = matrix.oracle_with_failing_resolver(
+            scopes=row.scopes, tenant=matrix.TENANT_DIM[row.tenant], resource=matrix.RESOURCE, action=action
+        )
+        got = _as_result(
+            check_access(
+                scopes=row.scopes,
+                tenant=matrix.TENANT_DIM[row.tenant],
+                resource=matrix.RESOURCE,
+                action=action,
+                clients=_FailingResolver(),  # type: ignore[arg-type]  # deliberately off-type input
+            )
+        )
+        selection = allowed_tenants(
+            scopes=row.scopes,
+            resource=matrix.RESOURCE,
+            action=action,
+            clients=_FailingResolver(),  # type: ignore[arg-type]  # deliberately off-type input
+        )
+        reached_resolver = want[1] == matrix.RESOLVER_ERROR
+        selection_reason = None if selection.reason is None else selection.reason.value
+        if got != want or selection.keys or selection.all_tenants:
+            mismatches.append((row, got, want))
+        if selection_reason != (matrix.RESOLVER_ERROR if reached_resolver else None):
+            mismatches.append((row, selection_reason, want))
+
+    assert mismatches == []

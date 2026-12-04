@@ -123,10 +123,10 @@ selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clien
   scopes inside one list item loses them; send them as separate items or as one space-separated string.
   Resource scopes in SMART v2 letter form (`user/chat.rs`, `user/*.cruds`) never cover `user/chat.read` (fail closed), as the `access/` letter suffixes select nothing.
 - **Failure behaviour:** a bare `str` or `bytes` passed as `scopes` raises `TypeError` (as in `scopes_satisfy`). Every other
-  bad input (a non-string entry, a non-iterable, a bad tenant, a broken resolver) denies and never raises; non-string scope entries are counted in
+  bad input (a non-string entry, a non-iterable, a bad tenant) denies and never raises; a resolver that raises denies `RESOLVER_ERROR` (`allowed_tenants`: an empty selection whose `reason` is `RESOLVER_ERROR`), logged by exception type name only, so a broken resolver can be alerted on instead of looking like an unknown tenant; non-string scope entries are counted in
   one `logging` warning without values.
 - **Denial reasons are metric labels, never response text.** `UNKNOWN_TENANT` and `TENANT_NOT_SELECTED` together reveal whether a
-  tenant exists, so do not return them in a response body. Branch on `AccessDenialReason` with a default case; members may be added.
+  tenant exists, so do not return them in a response body. `RESOLVER_ERROR` is an infrastructure fault: alert on it. Branch on `AccessDenialReason` with a default case; members may be added.
 - **Client-key mapping and eligibility** are unchanged: `parse_client_keys_lenient` / `parse_client_keys_strict`, and
   `ClientSlugResolver.from_client_keys(..., is_eligible=...)`. `scopes_satisfy` (every required scope covered, optional deny
   prefixes such as `patient/`) is also exported.
@@ -143,7 +143,7 @@ because no consumer had adopted 4.0.x in production; a service that already pinn
 | `admin_scopes` made a holder an administrator, allowed for any resource and tenant | removed. `admin/` scopes gate admin routes only: use `has_admin_scopes` on the route and `validate_admin_scopes` at startup |
 | `allow_all_tenants=False` made `access/*.*` select nothing (machine tokens stayed tenant-less) | removed. `access/*.*`, `.read` and `.write` always select every eligible client for the suffix's action(s), as in fhir-server. A service whose machine tokens carry `access/*.*` plus a covering `user/` scope now allows them for every known tenant |
 | `TenantSelection(all_tenants, keys, unrestricted)` | `TenantSelection(all_tenants, keys)`; there is no administrator shape and no "apply no filter" shape |
-| `AccessDenialReason` (four members) | unchanged: `PATIENT_SCOPE`, `UNKNOWN_TENANT`, `TENANT_NOT_SELECTED`, `MISSING_SCOPE` (no admin-specific reason ever existed; none was removed) |
+| `AccessDenialReason` (four members) | the same four (`PATIENT_SCOPE`, `UNKNOWN_TENANT`, `TENANT_NOT_SELECTED`, `MISSING_SCOPE`; none was removed) plus the additive `RESOLVER_ERROR` (see "Failure behaviour"). `TenantSelection` gains the optional field `reason` (`None` except `RESOLVER_ERROR`) |
 | `validate_admin_scopes`, `AdminScopesConfigurationError`, `has_admin_scopes` | kept; they now describe a route gate, not an administrator. The refusal of an admin set with an `access/` entry or only generic scopes is kept |
 
 ### Removed in 4.0.0 and migration

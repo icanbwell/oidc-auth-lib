@@ -37,6 +37,7 @@ PATIENT = "patient_scope"
 MISSING = "missing_scope"
 UNKNOWN = "unknown_tenant"
 NOT_SELECTED = "tenant_not_selected"
+RESOLVER_ERROR = "resolver_error"
 CONTINUE = "continue"
 
 Result = tuple[bool, str | None]
@@ -154,6 +155,18 @@ def oracle(*, scopes: Sequence[str], tenant: str, resource: str, action: str) ->
     if tenant not in _selected_keys(scopes, action):
         return False, NOT_SELECTED
     return True, None
+
+
+def oracle_with_failing_resolver(*, scopes: Sequence[str], tenant: str, resource: str, action: str) -> Result:
+    """The expected result when the client resolver raises: the denials decided before it is consulted stand.
+
+    Patient, closed action and resource coverage are decided without the resolver. Every other combination, which
+    would have been allowed, ``unknown_tenant`` or ``tenant_not_selected``, becomes ``resolver_error`` (a denial).
+    """
+    allowed, reason = oracle(scopes=scopes, tenant=tenant, resource=resource, action=action)
+    if reason in (PATIENT, MISSING):
+        return allowed, reason
+    return False, RESOLVER_ERROR
 
 
 def expected(row: Row) -> Result:

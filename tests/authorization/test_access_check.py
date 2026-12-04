@@ -414,8 +414,8 @@ def test_a_broken_resolver_denies_instead_of_raising() -> None:
         clients=None,  # type: ignore[arg-type]  # deliberately off-type input
     )
 
-    assert decision == AccessDecision(allowed=False, reason=AccessDenialReason.UNKNOWN_TENANT)
-    assert selection == TenantSelection(all_tenants=False, keys=frozenset())
+    assert decision == AccessDecision(allowed=False, reason=AccessDenialReason.RESOLVER_ERROR)
+    assert selection == TenantSelection(all_tenants=False, keys=frozenset(), reason=AccessDenialReason.RESOLVER_ERROR)
 
 
 def test_allowed_tenants_returns_all_for_a_wildcard_and_the_named_set_otherwise() -> None:
@@ -497,8 +497,8 @@ def test_a_raising_resolver_denies_logs_the_exception_type_only_and_leaks_no_key
             clients=_RaisingResolver(),  # type: ignore[arg-type]  # deliberately off-type input
         )
 
-    assert decision == AccessDecision(allowed=False, reason=AccessDenialReason.UNKNOWN_TENANT)
-    assert selection == TenantSelection(all_tenants=False, keys=frozenset())
+    assert decision == AccessDecision(allowed=False, reason=AccessDenialReason.RESOLVER_ERROR)
+    assert selection == TenantSelection(all_tenants=False, keys=frozenset(), reason=AccessDenialReason.RESOLVER_ERROR)
     assert [record.getMessage() for record in caplog.records] == [
         "Failed closed: the client resolver raised RuntimeError"
     ] * 2

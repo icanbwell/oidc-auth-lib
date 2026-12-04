@@ -24,7 +24,7 @@ Order of the rules in ``check_access`` (the full decision table is in ``docs/aut
 2. an ``action`` that is not exactly ``read`` or ``write`` denies ``MISSING_SCOPE``, even for a wildcard
    holder: the action set is closed (owner decision 2026-12-02; additions would be additive);
 3. no held scope covers ``user/<resource>.<action>``: ``MISSING_SCOPE``;
-4. the tenant is not a client in the resolver: ``UNKNOWN_TENANT``;
+4. the tenant is not a client in the resolver: ``UNKNOWN_TENANT`` (``RESOLVER_ERROR`` if the resolver raises);
 5. no tenant scope selects the tenant for this action: ``TENANT_NOT_SELECTED``;
 6. otherwise allowed.
 
@@ -45,7 +45,7 @@ Both functions fail closed. A bare ``str`` or ``bytes`` passed as ``scopes`` rai
 ``scopes_satisfy`` convention: it is a caller bug, never one-character scopes); every other bad input denies and
 never raises. Consumers that branch on ``AccessDenialReason`` need a default branch (members may be added), and
 ``UNKNOWN_TENANT`` and ``TENANT_NOT_SELECTED`` must never appear in a response body (they confirm a tenant
-exists): use them as metric labels only.
+exists): use them as metric labels only. ``RESOLVER_ERROR`` marks a failing resolver (an infrastructure fault): alert on it.
 """
 
 import logging
@@ -83,6 +83,9 @@ class AccessDenialReason(StrEnum):
     TENANT_NOT_SELECTED = "tenant_not_selected"
     # No held scope covers ``user|system/<resource>.<action>``, or the resource or action is not usable.
     MISSING_SCOPE = "missing_scope"
+    # The client resolver raised, so the tenant could not be checked: an infrastructure fault, not a verdict on the
+    # caller or the tenant. Still a denial (fail closed). It reveals nothing about any tenant, but alert on it.
+    RESOLVER_ERROR = "resolver_error"
 
 
 @dataclass(frozen=True)
@@ -114,14 +117,20 @@ class TenantSelection:
     * ``all_tenants``: every client in the resolver that was passed to ``allowed_tenants`` (the wildcard grant). ``keys`` then holds ``clients.all_keys``; it is never an empty set standing for "all".
     * otherwise ``keys`` is the exact set of client keys, and an empty set means no tenant (a denial).
 
+    ``reason`` is ``AccessDenialReason.RESOLVER_ERROR`` when the resolver raised (so an alert can tell a broken
+    resolver from a caller with no tenants), and ``None`` in every other case, including the other denials.
+
     So a denial (``all_tenants=False`` and no keys) can never be read as all tenants. ``keys`` holds client keys,
     which identify tenants, so it stays out of ``repr``.
     """
 
     all_tenants: bool
     keys: frozenset[str] = field(default=frozenset(), repr=False)
+    reason: AccessDenialReason | None = None
 
     def __post_init__(self) -> None:
+        if self.reason is not None and (self.all_tenants or self.keys):
+            raise ValueError("a selection with a reason is a denial and holds no tenant")
         if isinstance(self.keys, str | bytes):
             # A bare string would silently become a set of its characters.
             raise TypeError("keys must be a collection of client keys, not a string")
@@ -131,6 +140,7 @@ class TenantSelection:
 
 
 _NO_TENANTS = TenantSelection(all_tenants=False, keys=frozenset())
+_RESOLVER_ERROR = TenantSelection(all_tenants=False, keys=frozenset(), reason=AccessDenialReason.RESOLVER_ERROR)
 
 
 def _log_failed_closed(*, what: str, error: Exception) -> None:
@@ -304,8 +314,8 @@ def check_access(
         clients: resolves ``access/<slug>`` scopes to client keys.
 
     Raises ``TypeError`` only for a bare ``str`` or ``bytes`` as ``scopes``. Any other input that is not usable
-    denies: ``MISSING_SCOPE`` for a bad resource, action or scope list, ``UNKNOWN_TENANT`` for a bad tenant or
-    resolver. A failing resolver or scope iterator is logged by exception type name only. The rules
+    denies: ``MISSING_SCOPE`` for a bad resource, action or scope list, ``UNKNOWN_TENANT`` for a bad tenant,
+    ``RESOLVER_ERROR`` for a resolver that raises or is not a resolver. A failing resolver or scope iterator is logged by exception type name only. The rules
     are in the module docstring.
     """
     held = _held_scopes(scopes=scopes)
@@ -319,9 +329,9 @@ def check_access(
         if not isinstance(tenant, str) or tenant not in clients.all_keys:
             return AccessDecision.deny(reason=AccessDenialReason.UNKNOWN_TENANT)
         selection = _selection(held=held, action=closed_action, clients=clients)
-    except Exception as error:  # noqa: BLE001 - never raise on caller input; an unusable resolver knows no tenant
+    except Exception as error:  # noqa: BLE001 - never raise on caller input; a resolver that raises is reported as RESOLVER_ERROR
         _log_failed_closed(what="client resolver", error=error)
-        return AccessDecision.deny(reason=AccessDenialReason.UNKNOWN_TENANT)
+        return AccessDecision.deny(reason=AccessDenialReason.RESOLVER_ERROR)
     if selection.all_tenants or tenant in selection.keys:
         return AccessDecision.allow()
     return AccessDecision.deny(reason=AccessDenialReason.TENANT_NOT_SELECTED)
@@ -346,8 +356,8 @@ def allowed_tenants(
     filter instead of calling ``check_access`` per tenant. A consumer that filters must still scope to its own
     clients.
 
-    Raises ``TypeError`` only for a bare ``str`` or ``bytes`` as ``scopes``; a denied caller, other bad input or an
-    unusable resolver gives an empty selection.
+    Raises ``TypeError`` only for a bare ``str`` or ``bytes`` as ``scopes``; a denied caller or other bad input gives an
+    empty selection, and a resolver that raises gives an empty selection whose ``reason`` is ``RESOLVER_ERROR``.
     """
     held = _held_scopes(scopes=scopes)
     if has_patient_scope(scopes=held) or (closed_action := _closed_action(action=action)) is None:
@@ -356,6 +366,6 @@ def allowed_tenants(
         return _NO_TENANTS
     try:
         return _selection(held=held, action=closed_action, clients=clients)
-    except Exception as error:  # noqa: BLE001 - never raise on caller input; an unusable resolver selects nothing
+    except Exception as error:  # noqa: BLE001 - never raise on caller input; a resolver that raises selects nothing and is flagged RESOLVER_ERROR
         _log_failed_closed(what="client resolver", error=error)
-        return _NO_TENANTS
+        return _RESOLVER_ERROR
