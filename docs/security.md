@@ -102,6 +102,7 @@ over coverage. An empty, blank or non-string requirement or deny prefix returns 
 
 - `admin/` scopes grant no data access: an administrator needs ordinary `user/` and `access/` scopes to read or write tenant data.
 - Machine tokens (service and client-credentials) carry `access/*.*`; with a covering `user/` scope they reach every known tenant (as in fhir-server). Review which machine tokens hold `user/*.*` or a write scope.
+- Wildcard holders and the resolver: `access/*.*` (and `.read`, `.write`) plus a covering `user/` scope makes `check_access` allow every key in `clients.all_keys`, and `allowed_tenants` return exactly that set. The only way to restrict a wildcard holder to the calling service's own clients is to build the resolver with `ClientSlugResolver.from_client_keys(..., is_eligible=...)`: a client it rejects is absent from `all_keys`, so the wildcard does not select it and `check_access` denies it as `UNKNOWN_TENANT`. This is a required consumer step before adoption; a resolver built without `is_eligible` from the full client mapping gives every wildcard holder every client in it.
 - `access/<slug>.*` selects for both actions: a reader holding it plus a write-covering resource scope gains tenant-scoped write (accepted risk, 2026-12-02; include them in the holder audit).
 - `.write` tenant selection matches fhir-server's per-action selection; it is not a substitute for patient-ownership checks.
 - The known-tenant check is kept under a wildcard (fail closed), which is stricter than fhir-server.

@@ -728,3 +728,69 @@ def test_a_failure_in_the_slug_lookup_alone_denies_and_never_allows(
 
     assert decision == AccessDecision(allowed=False, reason=decision_reason)
     assert selection == TenantSelection(all_tenants=False, keys=frozenset(), reason=AccessDenialReason.RESOLVER_ERROR)
+
+
+def test_a_client_rejected_by_is_eligible_is_absent_from_all_keys_and_not_selected_by_the_wildcard() -> None:
+    clients = ClientSlugResolver.from_client_keys(clients=CLIENTS, is_eligible=lambda name, key: name != "Delta")
+    scopes = ["user/*.*", "access/*.*"]
+
+    selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clients=clients)
+    decision = check_access(scopes=scopes, tenant="key-delta", resource="chat", action="read", clients=clients)
+    allowed = check_access(scopes=scopes, tenant="key-alpha", resource="chat", action="read", clients=clients)
+
+    assert "key-delta" not in clients.all_keys
+    assert selection.all_tenants is True and selection.keys == clients.all_keys
+    assert "key-delta" not in selection.keys
+    assert decision == AccessDecision(allowed=False, reason=AccessDenialReason.UNKNOWN_TENANT)
+    assert allowed.allowed is True
+
+
+@pytest.mark.parametrize("scope", ["access/al*.read", "access/*lpha.read", "access/a*.*", "access/**.read"])
+def test_a_slug_containing_a_star_is_not_a_wildcard_and_selects_nothing(scope: str) -> None:
+    scopes = ["user/*.*", scope]
+
+    selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clients=_resolver())
+    decisions = [
+        check_access(scopes=scopes, tenant=tenant, resource="chat", action="read", clients=_resolver())
+        for tenant in sorted(ALL_KEYS)
+    ]
+
+    assert selection.all_tenants is False and selection.keys == frozenset()
+    assert all(
+        decision == AccessDecision(allowed=False, reason=AccessDenialReason.TENANT_NOT_SELECTED)
+        for decision in decisions
+    )
+
+
+@pytest.mark.parametrize(
+    "scopes",
+    [
+        [b"user/*.*", b"access/*.*"],
+        ["user/*.*", b"access/*.*"],
+        [b"user/*.*", "access/*.*"],
+        [None, 1, object()],
+    ],
+)
+def test_non_string_scope_entries_are_ignored_and_never_raise(scopes: list[Any]) -> None:
+    decision = check_access(scopes=scopes, tenant="key-alpha", resource="chat", action="read", clients=_resolver())
+    selection = allowed_tenants(scopes=scopes, resource="chat", action="read", clients=_resolver())
+
+    assert decision.allowed is False
+    assert selection.all_tenants is False and selection.keys == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("action", "expected_keys"),
+    [("read", {"key-alpha"}), ("write", {"key-beta"})],
+)
+def test_a_union_of_per_action_selectors_selects_each_tenant_only_for_its_own_action(
+    action: str, expected_keys: set[str]
+) -> None:
+    scopes = ["user/*.*", "access/alpha.read", "access/beta.write"]
+
+    selection = allowed_tenants(scopes=scopes, resource="chat", action=action, clients=_resolver())
+
+    assert selection.keys == frozenset(expected_keys)
+    for tenant in sorted(ALL_KEYS):
+        decision = check_access(scopes=scopes, tenant=tenant, resource="chat", action=action, clients=_resolver())
+        assert decision.allowed is (tenant in expected_keys)

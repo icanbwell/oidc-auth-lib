@@ -146,7 +146,16 @@ def test_the_committed_decision_table_document_matches_what_the_tables_render() 
 def test_every_generated_region_of_the_document_exists() -> None:
     committed = matrix.DOC_PATH.read_text()
 
-    assert all(f"<!-- generated:{name} -->" in committed for name in matrix.render_regions())
+    assert matrix.regions_missing_markers(document=committed) == []
+
+
+@pytest.mark.parametrize("region", sorted(matrix.render_regions()))
+@pytest.mark.parametrize("broken", ["opening", "closing"])
+def test_a_misspelled_region_marker_is_reported_missing(region: str, broken: str) -> None:
+    marker = f"<!-- generated:{region} -->" if broken == "opening" else f"<!-- /generated:{region} -->"
+    document = matrix.DOC_PATH.read_text().replace(marker, marker.replace("generated", "generatd"))
+
+    assert matrix.regions_missing_markers(document=document) == [region]
 
 
 @pytest.mark.parametrize("patient", PATIENT_DIM)

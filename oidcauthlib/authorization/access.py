@@ -318,7 +318,11 @@ def check_access(
         resource: one concrete resource name, for example ``chat``; a wildcard is never allowed.
         action: an ``AccessAction`` or the string ``read`` or ``write``, exactly (case-sensitive, no trimming). Any
             other value, including ``*`` and ``delete``, denies ``MISSING_SCOPE``, even for an administrator.
-        clients: resolves ``access/<slug>`` scopes to client keys.
+        clients: resolves ``access/<slug>`` scopes to client keys. A wildcard holder (``access/*.*`` plus a covering
+            ``user/`` scope) is allowed for every key in ``clients.all_keys``, so the only way to limit it to a
+            service's own clients is to build ``clients`` with ``ClientSlugResolver.from_client_keys(...,
+            is_eligible=...)``: a client that strategy rejects is not in ``all_keys`` and is denied
+            ``UNKNOWN_TENANT``. Do this before adopting this function.
 
     Raises ``TypeError`` only for a bare ``str`` or ``bytes`` as ``scopes``. Any other input that is not usable
     denies: ``MISSING_SCOPE`` for a bad resource, action or scope list, ``UNKNOWN_TENANT`` for a bad tenant,
@@ -363,6 +367,11 @@ def allowed_tenants(
     outside ``clients.all_keys`` is denied by ``check_access`` and is in no selection). Use this to build a query
     filter instead of calling ``check_access`` per tenant. A consumer that filters must still scope to its own
     clients.
+
+    A wildcard holder (``access/*.*``, ``.read`` or ``.write`` plus a covering ``user/`` scope) gets
+    ``keys=clients.all_keys``. The only way to restrict that to a service's own clients is to build ``clients`` with
+    ``ClientSlugResolver.from_client_keys(..., is_eligible=...)``, which keeps a rejected client out of ``all_keys``;
+    do this before adopting this function.
 
     Raises ``TypeError`` only for a bare ``str`` or ``bytes`` as ``scopes``; a denied caller or other bad input gives an
     empty selection, and a resolver that raises gives an empty selection whose ``reason`` is ``RESOLVER_ERROR``.

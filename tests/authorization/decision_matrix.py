@@ -370,6 +370,15 @@ def render_regions() -> Mapping[str, str]:
 _REGION = re.compile(r"(<!-- generated:(?P<name>[a-z-]+) -->\n)(?P<body>.*?)(<!-- /generated:(?P=name) -->)", re.S)
 
 
+def regions_missing_markers(*, document: str) -> list[str]:
+    """The generated regions whose opening or closing marker is absent from ``document`` (empty when complete)."""
+    return [
+        name
+        for name in render_regions()
+        if f"<!-- generated:{name} -->\n" not in document or f"<!-- /generated:{name} -->" not in document
+    ]
+
+
 def render_document(*, committed: str) -> str:
     """``committed`` with every generated region replaced by its current rendering."""
     regions = render_regions()
